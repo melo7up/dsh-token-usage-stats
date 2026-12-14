@@ -2,35 +2,39 @@
 
 [English](README.en.md) | [简体中文](README.md)
 
-DSH web plugin: cross-session token usage, request count, and optional cost analytics (`ctx.tokenUsageStats`), with a self-contained dashboard page at `/token-usage-stats` (JSON feed at `/api/token-usage-stats`) and a sidebar footer entry opening the dashboard in an in-page modal.
+![Token usage stats icon](icon.svg)
+
+Click **Usage** at the bottom of the DSH sidebar to see token usage and API request counts across sessions. Set each model's rates and currency to also see separate spending estimates in CNY and USD.
 
 This independent version, maintained by [melo7up](https://github.com/melo7up), is based on [jkStars/dsh-token-usage-stats](https://github.com/jkStars/dsh-token-usage-stats) `v0.3.15`. It is not an official upstream release. Thanks to jkStars for the original work. The original copyright notice and [MIT license](LICENSE) are retained.
 
-## Upstream screenshots
+## Changes from upstream v0.3.15
 
-These screenshots are from the original project. The current interface differs.
+- **Context-compaction calls are counted**: when DSH compacts a long conversation it makes one extra model call to write the summary. That usage is stored in `compaction/summary` events and upstream ignored it. Requests, tokens, and cost now include those calls.
+- **DSH 0.3.0-rc.1 and React 19 support**: `package.json` declares `engines.dsh: ^0.3.0-rc.1`, and the browser bundle no longer inlines the React 18 JSX runtime; it uses the React 19 provided by the host.
+- **Per-model billing currency**: each model is priced in CNY or USD, and the overview, charts, and top sessions are totaled per currency without conversion (see Config).
+- **Three chart tabs**: Tokens trend, spending (CNY), and spending (USD) switch directly. The top sessions table has its own currency selector, independent of the chart.
+- **Table layout**: the per-model and top-session tables share one set of column widths. Name columns are left-aligned, numeric columns right-aligned, and headers stay on one line. Long model, provider, and session names are truncated with an ellipsis and shown in full on hover. When the window is too narrow, only the table scrolls horizontally.
 
-**Sidebar footer entry — click 「用量统计」 to open the dashboard**
+## Screenshots
 
-![Usage entry](docs/images/usage-entry.png)
+### Usage dashboard
 
-**Dashboard — today view** (cost stack, token trend, breakdown, per-model and top-session tables)
+The overview shows spending by currency, API request count, total tokens, and output tokens. Below it are the trends, token breakdown, per-model stats, and top five sessions by spending. Session titles are redacted in the screenshot.
 
-![Dashboard - today](docs/images/dashboard.png)
+![Current dashboard showing separate currencies, three trend tabs, token breakdown, and two tables](docs/images/current-dashboard.webp)
 
-**Breakdown tooltip** (hover a bar for per-category details)
+### Model pricing settings
 
-![Dashboard - cost tooltip](docs/images/dashboard-cost-tooltip.png)
+Click **价格配置** (Pricing settings) at the top right. Each model can use its own currency and either fixed or peak/off-peak rates. Rates shown here are configuration examples, not plugin defaults or official provider prices.
 
-**All-range daily view**
+![Current pricing settings showing peak hours, per-model currencies, and fixed and peak/off-peak rates](docs/images/current-pricing.webp)
 
-![Dashboard - all ranges](docs/images/dashboard-all.png)
-
-> **Note**: Token usage and request counts come from local Harness sessions. Costs are estimates based on configured model rates, not provider invoices. Only DeepSeek rates ship by default; other models can be configured separately.
+> Token usage and request counts come from local DSH sessions. Costs are estimates based on configured rates, not provider invoices.
 
 ## Install
 
-This version targets DSH `^0.3.0-rc.1`. Build and package it from source:
+This version targets DSH `^0.3.0-rc.1`, meaning 0.3.0-rc.1 and later 0.3.x releases; DSH will block it again at 0.4.0. That version declaration makes DSH 0.2.x refuse to load it, and the browser side is built against the React 19 provided by the host. Build and package it from source:
 
 ```sh
 git clone https://github.com/melo7up/dsh-token-usage-stats.git
@@ -44,9 +48,14 @@ Add the generated `.tgz` file from the DSH plugin manager. If a plugin of the sa
 
 ## Usage
 
-Open the dashboard from the sidebar footer entry, or browse directly to `http://<host>:<port>/token-usage-stats`. The page defaults to today's hourly view and offers today / 3-day / 7-day / 30-day / all ranges, where the 7-day, 30-day, and all ranges show the daily view (the all-range view automatically downsamples to weekly or monthly intervals over longer spans). It auto-refreshes every 10 seconds. Costs are totaled separately in CNY and USD, without conversion. The spending chart has a tab for each currency, and the top sessions table has its own currency selector. Token and request counts are independent of currency.
+- **Filter usage:** Start with today's hourly view, switch between the last 3, 7, or 30 days and all time, or filter by model. The all-time trend groups longer ranges into calendar weeks or months. The dashboard refreshes every 10 seconds; you can also refresh it manually.
+- **View trends and rankings:** Switch directly between the tokens, CNY spending, and USD spending tabs. The currency selector in the top-five table changes the ranking without switching the trend tab. Spending in different currencies is shown separately, never converted or added together.
+
+The plugin also provides the dashboard at `/token-usage-stats`, a JSON endpoint at `/api/token-usage-stats`, and the DSH service `ctx.tokenUsageStats`.
 
 ## Config
+
+Use model pricing settings to enter the rates per million tokens for uncached input, cache reads, cache writes, and reasoning/output. Confirm the currency for each model and click **保存并立即生效** (Save and apply immediately).
 
 `config.pricing` holds per-model prices per million tokens. Set `currency: CNY` or `currency: USD` on each model rule; a model's `peak` and `offpeak` tiers share its currency. By default, peak hours are 09:00–12:00 and 14:00–18:00 Beijing time and weekends are off-peak. Flat prices apply at any time. The bundle ships CNY defaults for `deepseek-flash` and `deepseek-v4-pro`, with historical alias fallback.
 

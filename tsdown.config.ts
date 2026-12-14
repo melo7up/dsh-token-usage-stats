@@ -2,8 +2,7 @@
  * tsdown build for `dsh-token-usage-stats`: the Node host half (bundled into
  * lib/index.js + lib/invariant.js) and the browser client half (emitted as a
  * module-table closure at lib/client.js). CSS Modules are compiled by
- * lightningcss and injected at factory execution, mirroring the harness's
- * client bundle format.
+ * lightningcss and installed by the plugin when it activates.
  */
 import { existsSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
@@ -47,17 +46,10 @@ function sourceAssetPath(source: string, importer: string): string {
   return resolve(emitted.slice(0, boundary), 'src', emitted.slice(boundary + TYPES_MARKER.length))
 }
 
-/** One style injector: hash the module's classes and tag a <style> on load. */
-function styleInjectionModule(css: string, classMap: Record<string, string>): string {
+/** Export the matching class names and stylesheet without modifying the DOM. */
+function stylesheetModule(css: string, classMap: Record<string, string>): string {
   return [
-    `const css = ${JSON.stringify(css)};`,
-    `const tagId = ${JSON.stringify(`${ID}/client.js`)};`,
-    "if (typeof document !== 'undefined' && document.querySelector('style[data-plugin-css=\"' + tagId + '\"]') === null) {",
-    `  const tag = document.createElement('style');`,
-    `  tag.dataset.pluginCss = tagId;`,
-    '  tag.textContent = css;',
-    '  document.head.appendChild(tag);',
-    '}',
+    `export const stylesheet = ${JSON.stringify(css)};`,
     `export default ${JSON.stringify(classMap)};`,
   ].join('\n')
 }
@@ -84,7 +76,7 @@ const cssModulePlugin = {
     for (const [local, exp] of Object.entries(cssExports ?? {}).sort(([left], [right]) => left < right ? -1 : 1)) {
       classMap[local] = exp.name
     }
-    return styleInjectionModule(code.toString(), classMap)
+    return stylesheetModule(code.toString(), classMap)
   },
 }
 

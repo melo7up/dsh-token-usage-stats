@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Token usage stats",
+    "description": "Open Usage at the bottom of the sidebar to view token usage and request counts across local DSH sessions. Set model rates under Pricing settings to see separate spending estimates in CNY and USD."
+  }
+}

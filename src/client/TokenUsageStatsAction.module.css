@@ -46,8 +46,8 @@
   border-radius: 50%;
 }
 
-/* Modal chrome: the dashboard needs a wider card than the default 380px. */
-.dialog {
+/* Override the host's 380px dialog width regardless of stylesheet order. */
+.dialog[role='dialog'] {
   width: min(960px, 100%);
 }
 
