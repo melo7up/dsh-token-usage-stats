@@ -1,6 +1,6 @@
 {
   "name": "dsh-token-usage-stats",
-  "version": "0.3.15",
+  "version": "0.3.15+local.6",
   "description": "DSH web plugin: cross-session token usage, request count, and optional cost analytics (ctx.tokenUsageStats), with a self-contained dashboard page and a sidebar footer entry.",
   "type": "module",
   "main": "lib/index.js",
@@ -48,6 +48,7 @@
   ],
   "scripts": {
     "build": "node -e \"require('node:fs').rmSync('lib',{recursive:true,force:true})\" && tsc -p tsconfig.build.json && tsdown",
+    "test": "node --test tests/*.test.mjs",
     "typecheck": "tsc -p tsconfig.build.json --noEmit",
     "bundle": "tsdown",
     "watch": "tsdown --watch",
@@ -56,7 +57,7 @@
   "license": "MIT",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/jkStars/dsh-token-usage-stats.git"
+    "url": "git+https://github.com/melo7up/dsh-token-usage-stats.git"
   },
   "keywords": [
     "dsh",
@@ -67,6 +68,9 @@
     "usage",
     "analytics"
   ],
+  "engines": {
+    "dsh": "^0.3.0-rc.1"
+  },
   "peerDependencies": {
     "@deepseek-ai/cordis": "^4.0.4",
     "@deepseek-ai/dsh-client-locale": "^0.2.0-rc.2",
@@ -81,30 +85,30 @@
     "@deepseek-ai/dsh-session-persistence": "^0.2.0-rc.2",
     "@deepseek-ai/dsh-session-title": "^0.2.0-rc.2",
     "@deepseek-ai/dsh-util-values": "^0.2.0-rc.2",
-    "react": "^18.2.0"
+    "react": "^19.3.1"
   },
   "dependencies": {
     "@deepseek-ai/schemastery": "^3.18.0"
   },
   "devDependencies": {
     "@deepseek-ai/cordis": "4.0.4",
-    "@deepseek-ai/dsh-client-locale": "0.2.0-rc.2",
-    "@deepseek-ai/dsh-client-ui-primitives": "0.2.0-rc.2",
-    "@deepseek-ai/dsh-client-ui-renderer": "0.2.0-rc.2",
-    "@deepseek-ai/dsh-client-ui-sidebar": "0.2.0-rc.2",
-    "@deepseek-ai/dsh-client-ui-slots": "0.2.0-rc.2",
-    "@deepseek-ai/dsh-host-webserver": "0.2.0-rc.2",
+    "@deepseek-ai/dsh-client-locale": "0.3.0-rc.1",
+    "@deepseek-ai/dsh-client-ui-primitives": "0.3.0-rc.1",
+    "@deepseek-ai/dsh-client-ui-renderer": "0.3.0-rc.1",
+    "@deepseek-ai/dsh-client-ui-sidebar": "0.3.0-rc.1",
+    "@deepseek-ai/dsh-client-ui-slots": "0.3.0-rc.1",
+    "@deepseek-ai/dsh-host-webserver": "0.3.0-rc.1",
     "@deepseek-ai/dsh-invariants": "0.2.0-rc.2",
-    "@deepseek-ai/dsh-llm": "0.2.0-rc.2",
-    "@deepseek-ai/dsh-session": "0.2.0-rc.2",
-    "@deepseek-ai/dsh-session-persistence": "0.2.0-rc.2",
-    "@deepseek-ai/dsh-session-title": "0.2.0-rc.2",
-    "@deepseek-ai/dsh-util-values": "0.2.0-rc.2",
+    "@deepseek-ai/dsh-llm": "0.3.0-rc.1",
+    "@deepseek-ai/dsh-session": "0.3.0-rc.1",
+    "@deepseek-ai/dsh-session-persistence": "0.3.0-rc.1",
+    "@deepseek-ai/dsh-session-title": "0.3.0-rc.1",
+    "@deepseek-ai/dsh-util-values": "0.3.0-rc.1",
     "@deepseek-ai/schemastery": "3.18.4",
     "@types/node": "^22.20.0",
-    "@types/react": "~18.3.1",
+    "@types/react": "~19.3",
     "lightningcss": "^1.32.0",
-    "react": "^18.2.0",
+    "react": "^19.3.1",
     "tsdown": "0.22.2",
     "typescript": "^6.0.3"
   }

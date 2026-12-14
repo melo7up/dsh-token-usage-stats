@@ -11,7 +11,7 @@
 # plugin row) like a manual cordis.patch.yml mount. The client half loads
 # automatically from the package's `dsh.client` manifest.
 #
-# `pricing` supports a peak/off-peak split per model. Peak hours are Beijing
+# Each `pricing` rule has its own currency. `pricing` supports a peak/off-peak split per model. Peak hours are Beijing
 # time 09:00-12:00 and 14:00-18:00; every other Beijing hour is off-peak, and
 # weekends (Beijing Saturday/Sunday) are always off-peak.
 # A model priced with only the four flat keys (no `peak`/`offpeak`) applies
@@ -21,9 +21,9 @@
     - id: token-usage-stats
       name: 'dsh-token-usage-stats'
       config:
-        currency: CNY
         pricing:
           deepseek-flash:
+            currency: CNY
             peak:
               uncachedInputPerMillion: 2.0
               cacheReadPerMillion: 0.04
@@ -35,6 +35,7 @@
               cacheWritePerMillion: 0
               outputPerMillion: 4.0
           deepseek-v4-pro:
+            currency: CNY
             peak:
               uncachedInputPerMillion: 9.0
               cacheReadPerMillion: 0.30

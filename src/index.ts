@@ -21,6 +21,8 @@ import path from 'node:path'
 import { renderUsageDashboard } from './dashboard.ts'
 import { parseTokenUsageStatsQuery } from './routes.ts'
 import type {
+  BillingCurrency,
+  CostByCurrency,
   ModelPricing,
   ModelPriceTier,
   ModelUsage,
@@ -36,23 +38,17 @@ import type {
 
 export type * from './types.ts'
 
-/** One provider-reported usage sample retained for one session step. */
-interface UsageRecord {
-  readonly sessionId: SessionId
-  readonly time: number
-  readonly provider: string
-  readonly model: string
-  readonly turn: number
-  readonly step: number
-  readonly usage: TokenUsage
-}
-
 /** One dispatched model request retained for request-count bucketing. */
 interface RequestRecord {
   readonly sessionId: SessionId
   readonly time: number
   readonly provider: string
   readonly model: string
+}
+
+/** One provider-reported usage sample retained for one model call. */
+interface UsageRecord extends RequestRecord {
+  readonly usage: TokenUsage
 }
 
 /** Per-session replay cursor and current route facts. */
@@ -77,7 +73,6 @@ interface ResolvedPeakSchedule {
 
 /** Validated plugin configuration. */
 interface ResolvedConfig {
-  readonly currency?: string
   readonly peakSchedule: ResolvedPeakSchedule
   readonly pricing: Readonly<Record<string, Readonly<ModelPricing>>>
 }
@@ -227,7 +222,7 @@ function isNonNegativeFinite(value: unknown): value is number {
 
 /** Reject stale or misspelled keys and malformed pricing before defaults can hide them. */
 function validateConfig(config: TokenUsageStatsConfig): ResolvedConfig {
-  if (typeof config !== 'object' || Array.isArray(config)) {
+  if (typeof config !== 'object' || config === null || Array.isArray(config)) {
     throw new Error('TokenUsageStatsConfig: config must be an object')
   }
   const allowed = new Set(['currency', 'pricing', 'peakSchedule'])
@@ -237,15 +232,10 @@ function validateConfig(config: TokenUsageStatsConfig): ResolvedConfig {
     }
   }
 
-  const currency = config.currency
-  if (currency !== undefined && (typeof currency !== 'string' || currency.length === 0)) {
-    throw new Error('TokenUsageStatsConfig: currency must be a non-empty string')
-  }
-
   let weekendOffpeak = true
   const intervals: ResolvedPeakInterval[] = []
   if (config.peakSchedule !== undefined) {
-    if (typeof config.peakSchedule !== 'object' || Array.isArray(config.peakSchedule)) {
+    if (typeof config.peakSchedule !== 'object' || config.peakSchedule === null || Array.isArray(config.peakSchedule)) {
       throw new Error('TokenUsageStatsConfig: peakSchedule must be an object')
     }
     if (config.peakSchedule.weekendOffpeak !== undefined) {
@@ -311,17 +301,21 @@ function validateConfig(config: TokenUsageStatsConfig): ResolvedConfig {
 
   const pricing: Record<string, ModelPricing> = {}
   if (config.pricing !== undefined) {
-    if (typeof config.pricing !== 'object' || Array.isArray(config.pricing)) {
+    if (typeof config.pricing !== 'object' || config.pricing === null || Array.isArray(config.pricing)) {
       throw new Error('TokenUsageStatsConfig: pricing must be a record')
     }
     for (const [model, value] of Object.entries(config.pricing)) {
       if (model.length === 0) {
         throw new Error('TokenUsageStatsConfig: pricing model must be a non-empty string')
       }
-      if (typeof value !== 'object' || Array.isArray(value)) {
+      if (typeof value !== 'object' || value === null || Array.isArray(value)) {
         throw new Error(`TokenUsageStatsConfig: pricing for "${model}" must be an object`)
       }
-      const keys = Object.keys(value)
+      const { currency, ...rates } = value
+      if (currency !== undefined && currency !== 'CNY' && currency !== 'USD') {
+        throw new Error(`TokenUsageStatsConfig: pricing "${model}.currency" must be CNY or USD`)
+      }
+      const keys = Object.keys(rates)
       const hasTier = keys.includes('peak') || keys.includes('offpeak')
       const allowed = new Set(hasTier ? [...PRICING_KEYS, 'peak', 'offpeak'] : [...PRICING_KEYS])
       for (const key of keys) {
@@ -329,33 +323,28 @@ function validateConfig(config: TokenUsageStatsConfig): ResolvedConfig {
           throw new Error(`TokenUsageStatsConfig: pricing for "${model}" has unknown key "${key}"`)
         }
       }
-      const price: Mutable<ModelPricing> = {}
+      const price: Mutable<ModelPricing> = currency === undefined ? {} : { currency }
       if (hasTier) {
         if (value.peak !== undefined) {
-          if (typeof value.peak !== 'object' || Array.isArray(value.peak)) {
+          if (typeof value.peak !== 'object' || value.peak === null || Array.isArray(value.peak)) {
             throw new Error(`TokenUsageStatsConfig: pricing "${model}.peak" must be an object`)
           }
           price.peak = deepFreeze(parseTier(value.peak, `${model}.peak`))
         }
         if (value.offpeak !== undefined) {
-          if (typeof value.offpeak !== 'object' || Array.isArray(value.offpeak)) {
+          if (typeof value.offpeak !== 'object' || value.offpeak === null || Array.isArray(value.offpeak)) {
             throw new Error(`TokenUsageStatsConfig: pricing "${model}.offpeak" must be an object`)
           }
           price.offpeak = deepFreeze(parseTier(value.offpeak, `${model}.offpeak`))
         }
       } else {
-        const tier = parseTier(value, model)
-        if (tier.uncachedInputPerMillion !== undefined) price.uncachedInputPerMillion = tier.uncachedInputPerMillion
-        if (tier.cacheReadPerMillion !== undefined) price.cacheReadPerMillion = tier.cacheReadPerMillion
-        if (tier.cacheWritePerMillion !== undefined) price.cacheWritePerMillion = tier.cacheWritePerMillion
-        if (tier.outputPerMillion !== undefined) price.outputPerMillion = tier.outputPerMillion
+        Object.assign(price, parseTier(rates, model))
       }
       pricing[model] = deepFreeze(price)
     }
   }
 
   return deepFreeze({
-    ...(currency === undefined ? {} : { currency }),
     peakSchedule: deepFreeze({
       weekendOffpeak,
       intervals: deepFreeze(intervals),
@@ -386,8 +375,8 @@ declare module '@deepseek-ai/cordis' {
  *
  * The service observes `session/event`, replays already-live sessions on mount,
  * and keeps per-step usage samples so a later final `assistant/message` replaces
- * an earlier usage chunk instead of double counting. Request counts come from
- * each completed `assistant/message` (one per model call).
+ * an earlier usage chunk instead of double counting. Completed chat calls and
+ * model-backed compaction summaries are counted separately.
  */
 export class TokenUsageStats extends Service {
   static inject = ['sessions']
@@ -396,9 +385,9 @@ export class TokenUsageStats extends Service {
   static Config: z<TokenUsageStatsConfig> = z.object({})
 
   private config: ResolvedConfig
-  private readonly usageByStep = new Map<string, number>()
+  private readonly usageByCall = new Map<string, number>()
   private readonly usageRecords: UsageRecord[] = []
-  private readonly requestByStep = new Map<string, number>()
+  private readonly requestByCall = new Map<string, number>()
   private readonly requestRecords: RequestRecord[] = []
   private readonly states = new WeakMap<Session, SessionState>()
   private readonly persistedSeq = new Map<SessionId, number>()
@@ -586,7 +575,6 @@ export class TokenUsageStats extends Service {
       rawPricing[model] = p
     }
     return {
-      ...(this.config.currency === undefined ? {} : { currency: this.config.currency }),
       peakSchedule: {
         weekendOffpeak: this.config.peakSchedule.weekendOffpeak,
         intervals: this.config.peakSchedule.intervals.map(({ start, end }) => ({ start, end })),
@@ -595,14 +583,16 @@ export class TokenUsageStats extends Service {
     }
   }
 
-  /** Atomically persist and immediately apply updated pricing rules. */
+  /** Persist validated pricing rules before applying them in memory. */
   updatePricingConfig(payload: PricingConfigPayload): void {
-    const configToValidate: TokenUsageStatsConfig = {
-      ...(payload.currency === undefined ? {} : { currency: payload.currency }),
-      ...(payload.peakSchedule === undefined ? {} : { peakSchedule: payload.peakSchedule }),
-      pricing: payload.pricing,
+    if (payload === null || typeof payload !== 'object' || !Object.hasOwn(payload, 'pricing')) {
+      throw new Error('价格配置必须包含模型定价')
     }
-    const resolved = validateConfig(configToValidate)
+    if (Object.hasOwn(payload, 'currency')) {
+      // An old dashboard would otherwise overwrite individually confirmed currencies.
+      throw new Error('价格配置已改为按模型设置币种，请刷新页面后重试')
+    }
+    const resolved = validateConfig(payload)
     savePersistedPricing(payload)
     this.config = resolved
   }
@@ -628,11 +618,10 @@ export class TokenUsageStats extends Service {
     const requestRecords = this.requestRecords.filter(record => inRange(record.time) && matches(record.model))
 
     return deepFreeze({
-      ...(this.config.currency === undefined ? {} : { currency: this.config.currency }),
       totals: this._totals(usageRecords, requestRecords.length),
       models: this._models(usageRecords, requestRecords),
       series: this._series(usageRecords, requestRecords, from, to, granularity),
-      topSessions: this._topSessions(usageRecords, requestRecords),
+      topSessionsByCurrency: this._topSessions(usageRecords, requestRecords),
     })
   }
 
@@ -861,98 +850,92 @@ export class TokenUsageStats extends Service {
           this.sessionModels.set(session, { provider: state.provider, model: state.model })
         }
         break
-      case 'assistant/message':
-        // One API request per completed model call: `request/header` and
-        // `request/context` are change-only snapshots, so the only per-request
-        // signal in the log is the final assistant message.
-        this._recordRequest(session, state, event.time, event.data.turn, event.data.step)
+      case 'assistant/message': {
+        // Route snapshots are change-only; count completed chat calls here.
+        const callId = `${event.data.turn ?? 0}:${event.data.step ?? 0}`
+        this._recordRequest(session, state, event.time, callId)
         if (event.data.usage !== undefined) {
-          this._recordUsage(
-            session,
-            state,
-            event.time,
-            event.data.turn,
-            event.data.step,
-            event.data.usage,
-          )
+          this._recordUsage(session, state, event.time, callId, event.data.usage)
         }
         break
+      }
       case 'session/title':
         this.titles.set(session, event.data.title)
         break
       default: {
+        // The optional compaction plugin augments SessionEvent in the Host.
         const rawEvent = event as unknown as {
           type: string
-          time: number
           data?: {
             turn?: number
             step?: number
             chunk?: { type?: string; usage?: TokenUsage }
+            llmStreamCall?: boolean
+            provider?: string
+            model?: string
+            usage?: TokenUsage
           }
         }
         if (rawEvent.type === 'assistant/chunk' && rawEvent.data?.chunk?.type === 'usage' && rawEvent.data.chunk.usage) {
-          this._recordUsage(
-            session,
-            state,
-            rawEvent.time,
-            rawEvent.data.turn ?? 0,
-            rawEvent.data.step ?? 0,
-            rawEvent.data.chunk.usage,
-          )
+          const callId = `${rawEvent.data.turn ?? 0}:${rawEvent.data.step ?? 0}`
+          this._recordUsage(session, state, event.time, callId, rawEvent.data.chunk.usage)
+        } else if (rawEvent.type === 'compaction/summary' && rawEvent.data?.llmStreamCall === true) {
+          // A marked summary represents one LLM call, independent of chat steps.
+          const callId = `compaction:${event.seq}`
+          const { provider, model, usage } = rawEvent.data
+          const route = { provider, model }
+          this._recordRequest(session, route, event.time, callId)
+          if (usage !== undefined) this._recordUsage(session, route, event.time, callId, usage)
         }
         break
       }
     }
   }
 
-  /** Record one provider usage sample, replacing any earlier same-step sample. */
+  /** Record one provider usage sample, replacing any earlier sample for that call. */
   private _recordUsage(
     sessionId: SessionId,
-    state: SessionState,
+    route: Pick<SessionState, 'provider' | 'model'>,
     time: number,
-    turn: number,
-    step: number,
+    callId: string,
     usage: TokenUsage,
   ): void {
-    const key = `${sessionId}:${turn}:${step}`
+    const key = `${sessionId}:${callId}`
     const record: UsageRecord = {
       sessionId,
       time,
-      provider: state.provider ?? 'unknown',
-      model: state.model ?? 'unknown',
-      turn,
-      step,
+      provider: route.provider ?? 'unknown',
+      model: route.model ?? 'unknown',
       usage,
     }
-    const existingIndex = this.usageByStep.get(key)
+    const existingIndex = this.usageByCall.get(key)
     if (existingIndex !== undefined) {
       this.usageRecords[existingIndex] = record
     } else {
-      this.usageByStep.set(key, this.usageRecords.length)
+      this.usageByCall.set(key, this.usageRecords.length)
       this.usageRecords.push(record)
     }
   }
 
-  /** Record one dispatched request for count bucketing, replacing any earlier same-step record. */
+  /** Record one dispatched request for count bucketing, replacing any earlier record for that call. */
   private _recordRequest(
     sessionId: SessionId,
-    state: SessionState,
+    route: Pick<SessionState, 'provider' | 'model'>,
     time: number,
-    turn: number | undefined,
-    step: number | undefined,
+    callId: string,
   ): void {
-    const key = `${sessionId}:${turn ?? '0'}:${step ?? '0'}`
+    const key = `${sessionId}:${callId}`
     const record: RequestRecord = {
       sessionId,
       time,
-      provider: state.provider ?? 'unknown',
-      model: state.model ?? 'unknown',
+      provider: route.provider ?? 'unknown',
+      model: route.model ?? 'unknown',
     }
-    const existingIndex = this.requestByStep.get(key)
+    const existingIndex = this.requestByCall.get(key)
     if (existingIndex !== undefined) {
       this.requestRecords[existingIndex] = record
     } else {
-      this.requestByStep.set(key, this.requestRecords.length)
+      this.requestByCall.set(key, this.requestRecords.length)
       this.requestRecords.push(record)
     }
   }
@@ -979,13 +962,6 @@ export class TokenUsageStats extends Service {
     return false
   }
 
-  /**
-   * One price key for a model at the given time: the peak/off-peak tier when
-   * the model is tiered, else the flat top-level key.
-   * @param model - provider model id.
-   * @param time - the usage record's time (Unix ms) used to pick the tier.
-   * @param key - the price key to read.
-   */
   /** Resolve pricing with historical model alias fallback (e.g. deepseek-v4-flash, deepseek-chat -> deepseek-flash). */
   private _resolvePricing(model: string): ModelPricing | undefined {
     const direct = this.config.pricing[model]
@@ -1001,36 +977,26 @@ export class TokenUsageStats extends Service {
     return undefined
   }
 
-  /**
-   * Look up a model's configured price key, picking peak/off-peak when
-   * the model is tiered, else the flat top-level key.
-   * @param model - provider model id.
-   * @param time - the usage record's time (Unix ms) used to pick the tier.
-   * @param key - the price key to read.
-   */
-  private _price(model: string, time: number, key: keyof ModelPriceTier): number | undefined {
+  /** Price a usage record in its model's currency, without an exchange rate or legacy fallback. */
+  private _costFor({ model, usage, time }: UsageRecord): { currency: BillingCurrency; cost: number } | undefined {
     const price = this._resolvePricing(model)
-    if (price === undefined) return undefined
-    if (price.peak !== undefined || price.offpeak !== undefined) {
-      const tier = this._isPeak(time) ? (price.peak ?? price.offpeak) : (price.offpeak ?? price.peak)
-      return tier?.[key]
-    }
-    return price[key]
-  }
-
-  /** Compute cost for one usage record, or undefined when no pricing is configured. */
-  private _costFor(model: string, usage: TokenUsage, time: number): number | undefined {
-    if (this._resolvePricing(model) === undefined) return undefined
-    return (
-      usage.inputTokens * (this._price(model, time, 'uncachedInputPerMillion') ?? 0)
-      + (usage.cacheReadTokens ?? 0) * (this._price(model, time, 'cacheReadPerMillion') ?? 0)
-      + (usage.cacheWriteTokens ?? 0) * (this._price(model, time, 'cacheWritePerMillion') ?? 0)
-      + usage.outputTokens * (this._price(model, time, 'outputPerMillion') ?? 0)
+    if (price?.currency === undefined) return undefined
+    const tier = price.peak === undefined && price.offpeak === undefined
+      ? price
+      : this._isPeak(time) ? (price.peak ?? price.offpeak) : (price.offpeak ?? price.peak)
+    if (tier === undefined || !Object.keys(tier).some(key => PRICING_KEYS.has(key))) return undefined
+    const cost = (
+      usage.inputTokens * (tier.uncachedInputPerMillion ?? 0)
+      + (usage.cacheReadTokens ?? 0) * (tier.cacheReadPerMillion ?? 0)
+      + (usage.cacheWriteTokens ?? 0) * (tier.cacheWritePerMillion ?? 0)
+      + usage.outputTokens * (tier.outputPerMillion ?? 0)
     ) / 1_000_000
+    return { currency: price.currency, cost }
   }
 
   /** Aggregate a set of usage records and a request count. */
   private _totals(usageRecords: readonly UsageRecord[], requestCount: number): UsageTotals {
+    const costByCurrency: CostByCurrency = {}
     const totals: Mutable<UsageTotals> = {
       requestCount,
       uncachedInputTokens: 0,
@@ -1038,23 +1004,26 @@ export class TokenUsageStats extends Service {
       cacheWriteTokens: 0,
       outputTokens: 0,
       totalTokens: 0,
+      costByCurrency,
+      unpricedUsageCount: 0,
     }
-    let cost: number | undefined
     for (const record of usageRecords) {
       totals.uncachedInputTokens += record.usage.inputTokens
       totals.cacheReadTokens += record.usage.cacheReadTokens ?? 0
       totals.cacheWriteTokens += record.usage.cacheWriteTokens ?? 0
       totals.outputTokens += record.usage.outputTokens
-      const recordCost = this._costFor(record.model, record.usage, record.time)
-      if (recordCost !== undefined) {
-        cost = (cost ?? 0) + recordCost
+      const price = this._costFor(record)
+      if (price === undefined) {
+        totals.unpricedUsageCount += 1
+      } else {
+        const { currency, cost } = price
+        costByCurrency[currency] = (costByCurrency[currency] ?? 0) + cost
       }
     }
     totals.totalTokens = totals.uncachedInputTokens
       + totals.cacheReadTokens
       + totals.cacheWriteTokens
       + totals.outputTokens
-    if (cost !== undefined) totals.cost = cost
     return totals
   }
 
@@ -1139,22 +1108,28 @@ export class TokenUsageStats extends Service {
     }
 
     return buckets.map(bucket => {
-      const byModel = new Map<string, number>()
+      const byModel = new Map<string, { model: string; currency: BillingCurrency; cost: number }>()
       for (const record of bucket.usageRecords) {
-        const cost = this._costFor(record.model, record.usage, record.time)
-        if (cost !== undefined) byModel.set(record.model, (byModel.get(record.model) ?? 0) + cost)
+        const price = this._costFor(record)
+        if (price === undefined) continue
+        const existing = byModel.get(record.model)
+        if (existing === undefined) byModel.set(record.model, { model: record.model, ...price })
+        else existing.cost += price.cost
       }
       return {
         startTime: bucket.startTime,
         endTime: bucket.startTime + bucketSize,
         totals: this._totals(bucket.usageRecords, bucket.requestCount),
-        models: [...byModel.entries()].map(([model, cost]) => ({ model, cost })),
+        models: [...byModel.values()],
       }
     })
   }
 
-  /** Group filtered records by session and return the richest first (top 5). */
-  private _topSessions(usageRecords: readonly UsageRecord[], requestRecords: readonly RequestRecord[]): SessionUsage[] {
+  /** Group by session and rank only within the same currency. */
+  private _topSessions(
+    usageRecords: readonly UsageRecord[],
+    requestRecords: readonly RequestRecord[],
+  ): Record<BillingCurrency, SessionUsage[]> {
     const bySession = new Map<SessionId, { usage: UsageRecord[]; requests: number; last: number }>()
     for (const record of usageRecords) {
       let entry = bySession.get(record.sessionId)
@@ -1172,16 +1147,19 @@ export class TokenUsageStats extends Service {
         if (record.time > entry.last) entry.last = record.time
       }
     }
-    return [...bySession.entries()]
-      .map(([id, entry]) => ({
-        id: String(id),
-        title: this.titles.get(id) ?? null,
-        lastTime: entry.last,
-        totals: this._totals(entry.usage, entry.requests),
-      }))
-      .sort((left, right) => (right.totals.cost ?? 0) - (left.totals.cost ?? 0)
-        || right.totals.totalTokens - left.totals.totalTokens)
-      .slice(0, 5)
+    const sessions = [...bySession.entries()].map(([id, entry]) => ({
+      id: String(id),
+      title: this.titles.get(id) ?? null,
+      lastTime: entry.last,
+      totals: this._totals(entry.usage, entry.requests),
+    }))
+    const rank = (currency: BillingCurrency): SessionUsage[] => {
+      const amount = (session: SessionUsage) => session.totals.costByCurrency[currency] ?? 0
+      return sessions.filter(session => amount(session) > 0)
+        .sort((left, right) => amount(right) - amount(left) || right.lastTime - left.lastTime)
+        .slice(0, 5)
+    }
+    return { CNY: rank('CNY'), USD: rank('USD') }
   }
 }
 

@@ -11,6 +11,17 @@
  * @returns the complete self-contained dashboard document.
  */
 export function renderUsageDashboard(): string {
+  // Both tables share column widths; the model or conversation column takes the remaining space.
+  const usageColumns = `<colgroup>
+          <col>
+          <col style="width:118px">
+          <col style="width:64px">
+          <col style="width:102px">
+          <col style="width:114px">
+          <col style="width:82px">
+          <col style="width:106px">
+          <col style="width:82px">
+        </colgroup>`
   return `<!doctype html>
 <html lang="zh-CN">
 <head>
@@ -134,13 +145,22 @@ export function renderUsageDashboard(): string {
   .metric .label { color: var(--muted); font-size: 12px; }
   .metric .value { font-size: 26px; font-weight: 600; margin-top: 6px; }
   .metric .unit { color: var(--muted); font-size: 12px; margin-top: 2px; }
+  .cost-line { display: flex; align-items: baseline; flex-wrap: wrap; column-gap: 8px; }
+  .cost-line .value { font-size: 20px; overflow-wrap: anywhere; min-width: 0; }
   .chart { min-height: 0; }
+  .chart-head, .table-head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 12px; }
+  .table-head h2 { margin: 0; }
+  @media (max-width: 420px) {
+    .table-head { flex-direction: column; align-items: flex-start; }
+  }
   .chart-tabs {
     display: flex;
+    flex-wrap: wrap;
     gap: 8px;
-    margin: 0 0 12px;
     border-bottom: 1px solid var(--line);
   }
+  .currency-control { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; color: var(--muted); }
+  .currency-control select:focus-visible { outline: 2px solid var(--text); outline-offset: 2px; }
   .chart-tab {
     border: 0;
     border-bottom: 2px solid transparent;
@@ -150,8 +170,10 @@ export function renderUsageDashboard(): string {
     margin-bottom: -1px;
     border-radius: 0;
     font: inherit;
+    white-space: nowrap;
     cursor: pointer;
   }
+  .chart-tab:focus-visible { outline: 2px solid var(--text); outline-offset: -2px; }
   .chart-tab.active {
     color: var(--text);
     border-bottom-color: var(--accent);
@@ -191,12 +213,17 @@ export function renderUsageDashboard(): string {
   .bar-fill { height: 100%; border-radius: 7px; }
   .bar-row .value { text-align: right; font-variant-numeric: tabular-nums; }
   .bar-row .pct { color: var(--muted); font-size: 11px; margin-left: 10px; white-space: nowrap; }
-  .tableWrap { width: 100%; overflow: hidden; }
-    table { width: 100%; border-collapse: collapse; font-size: 12px; table-layout: fixed; }
-  th, td { text-align: right; padding: 6px 8px; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; word-break: break-word; }
-  th:first-child, td:first-child { text-align: left; }
-  th { color: var(--muted); font-weight: 500; }
-  tbody tr:hover { background: color-mix(in srgb, var(--accent) 6%, transparent); }
+  .table-card { min-width: 0; }
+  .tableWrap { width: 100%; overflow-x: auto; }
+  .tableWrap table { width: 100%; min-width: 808px; border-collapse: collapse; font-size: 12px; table-layout: fixed; }
+  .tableWrap :is(th, td) { text-align: right; padding: 6px 8px; border-bottom: 1px solid var(--line); }
+  .tableWrap :is(th, td):nth-child(-n+2) { text-align: left; }
+  .tableWrap th { color: var(--muted); font-weight: 500; white-space: nowrap; }
+  .tableWrap td { font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+  .tableWrap td:nth-child(2) { white-space: nowrap; }
+  .tableWrap td[title] { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .tableWrap td.empty { text-align: center; }
+  .tableWrap tbody tr:hover { background: color-mix(in srgb, var(--accent) 6%, transparent); }
   .foot { color: var(--muted); font-size: 12px; }
 
   /* 统一 Header 与操作按钮 */
@@ -470,6 +497,7 @@ export function renderUsageDashboard(): string {
     font-weight: 600;
     font-size: 13px;
     width: 220px;
+    max-width: 100%;
     padding: 5px 10px;
     border: 1px solid var(--line);
     border-radius: 5px;
@@ -646,9 +674,10 @@ export function renderUsageDashboard(): string {
 <main>
   <section class="cards">
     <article class="card metric">
-      <div class="label">消费金额</div>
-      <div class="value" id="cost">--</div>
-      <div class="unit" id="currency"></div>
+      <div class="label">已计价金额</div>
+      <div class="cost-line"><span class="unit">CNY</span><span class="value" id="costCNY">—</span></div>
+      <div class="cost-line"><span class="unit">USD</span><span class="value" id="costUSD">—</span></div>
+      <div class="unit" id="unpricedUsage" hidden></div>
     </article>
     <article class="card metric">
       <div class="label">API 请求次数</div>
@@ -668,12 +697,16 @@ export function renderUsageDashboard(): string {
   </section>
 
   <section class="card chart">
-    <div class="chart-tabs" role="tablist" aria-label="趋势图">
-      <button id="tabTokens" class="chart-tab active" type="button" role="tab" aria-selected="true" aria-controls="series">Tokens 趋势</button>
-      <button id="tabCost" class="chart-tab" type="button" role="tab" aria-selected="false" aria-controls="costChart">消费金额（<span id="costCurrency" style="text-transform:uppercase">CNY</span>）</button>
+    <div class="chart-head">
+      <div class="chart-tabs" role="tablist" aria-label="趋势图">
+        <button id="tabTokens" class="chart-tab active" type="button" role="tab" aria-selected="true" aria-controls="series">Tokens 趋势</button>
+        <button id="tabCostCNY" class="chart-tab" type="button" role="tab" aria-selected="false" aria-controls="costChartCNY" tabindex="-1">消费金额（CNY）</button>
+        <button id="tabCostUSD" class="chart-tab" type="button" role="tab" aria-selected="false" aria-controls="costChartUSD" tabindex="-1">消费金额（USD）</button>
+      </div>
     </div>
-    <div id="series" class="chart-panel" role="tabpanel" aria-labelledby="tabTokens"></div>
-    <div id="costChart" class="chart-panel" role="tabpanel" aria-labelledby="tabCost" hidden></div>
+    <div id="series" class="chart-panel" role="tabpanel" aria-labelledby="tabTokens" tabindex="0"></div>
+    <div id="costChartCNY" class="chart-panel" role="tabpanel" aria-labelledby="tabCostCNY" tabindex="0" hidden></div>
+    <div id="costChartUSD" class="chart-panel" role="tabpanel" aria-labelledby="tabCostUSD" tabindex="0" hidden></div>
   </section>
 
   <section class="card">
@@ -681,49 +714,59 @@ export function renderUsageDashboard(): string {
     <div class="bars" id="breakdown"></div>
   </section>
 
-  <section class="card">
-    <h2>按模型统计</h2>
-    <div class="tableWrap">
-        <table>
-      <thead>
-        <tr>
-          <th>模型</th>
-          <th>Provider</th>
-          <th>请求数</th>
-          <th>输入（未命中）</th>
-          <th>输入（命中缓存）</th>
-          <th>输出</th>
-          <th>Tokens</th>
-          <th>成本</th>
-        </tr>
-      </thead>
-      <tbody id="modelRows"></tbody>
-    </table>
-      </div>
+  <section class="card table-card">
+    <h2 id="modelTableHeading">按模型统计</h2>
+    <div class="tableWrap" role="region" aria-labelledby="modelTableHeading" tabindex="0">
+      <table>
+        ${usageColumns}
+        <thead>
+          <tr>
+            <th scope="col">模型</th>
+            <th scope="col">Provider</th>
+            <th scope="col">请求数</th>
+            <th scope="col">输入（未命中）</th>
+            <th scope="col">输入（命中缓存）</th>
+            <th scope="col">输出</th>
+            <th scope="col">Tokens</th>
+            <th scope="col">已计价金额</th>
+          </tr>
+        </thead>
+        <tbody id="modelRows"></tbody>
+      </table>
+    </div>
   </section>
 
-  <section class="card">
-    <h2>消耗 TOP 5 对话</h2>
-    <div class="tableWrap">
-        <table>
-      <thead>
-        <tr>
-          <th>会话</th>
-          <th>最后请求</th>
-          <th>请求数</th>
-          <th>输入（未命中）</th>
-          <th>输入（命中缓存）</th>
-          <th>输出</th>
-          <th>Tokens</th>
-          <th>成本</th>
-        </tr>
-      </thead>
-      <tbody id="topSessions"></tbody>
-    </table>
-      </div>
+  <section class="card table-card">
+    <div class="table-head">
+      <h2 id="sessionTableHeading">消耗 TOP 5 对话</h2>
+      <label class="currency-control" for="rankingCurrency">按费用排名 · 币种
+        <select id="rankingCurrency">
+          <option value="CNY">CNY</option>
+          <option value="USD">USD</option>
+        </select>
+      </label>
+    </div>
+    <div class="tableWrap" role="region" aria-labelledby="sessionTableHeading" tabindex="0">
+      <table>
+        ${usageColumns}
+        <thead>
+          <tr>
+            <th scope="col">会话</th>
+            <th scope="col">最后请求</th>
+            <th scope="col">请求数</th>
+            <th scope="col">输入（未命中）</th>
+            <th scope="col">输入（命中缓存）</th>
+            <th scope="col">输出</th>
+            <th scope="col">Tokens</th>
+            <th scope="col">已计价金额</th>
+          </tr>
+        </thead>
+        <tbody id="topSessions"></tbody>
+      </table>
+    </div>
   </section>
 
-  <p class="foot">数据来自当前进程内的 <code>ctx.tokenUsageStats</code>，页面自动每 10 秒刷新一次。成本只有在配置了模型定价时才会显示。</p>
+  <p class="foot">页面每 10 秒刷新。不同币种不换算、不相加；未配置币种或单价的用量不计入金额。同一费率档内，留空的 Token 单价按 0 计算。「—」表示无已计价金额，不等于 0。</p>
 </main>
 
 <div id="pricingModal" class="modal-backdrop" hidden>
@@ -742,13 +785,7 @@ export function renderUsageDashboard(): string {
       <button type="button" class="modal-close" id="closePricingModal" aria-label="关闭">&times;</button>
     </div>
     <div class="modal-body">
-      <div style="display:flex;align-items:center;gap:16px;">
-        <span style="font-weight:600;font-size:13px;">计费货币：</span>
-        <div class="segmented-control">
-          <label><input type="radio" name="pricingCurrency" value="CNY" checked><span class="seg-btn">人民币 (CNY / ¥)</span></label>
-          <label><input type="radio" name="pricingCurrency" value="USD"><span class="seg-btn">美元 (USD / $)</span></label>
-        </div>
-      </div>
+      <p class="modal-subtitle">请按各模型的实际账单选择币种，旧的全局币种不会沿用。选择不会换算或改写单价；保存后按新配置重算费用。「待确认」的用量暂不计价。同一费率档内，留空的 Token 单价按 0 计算。</p>
 
       <div class="schedule-box">
         <div class="schedule-head">
@@ -798,7 +835,7 @@ export function renderUsageDashboard(): string {
     </div>
   </div>
 </div>
-<div id="toast" class="toast" hidden></div>
+<div id="toast" class="toast" role="status" hidden></div>
 
 <script>
 (function () {
@@ -817,10 +854,23 @@ export function renderUsageDashboard(): string {
     })
   }
   function number(value) { return Number(value || 0).toLocaleString('en-US') }
-  function costText(snapshot, totals) {
-    if (totals.cost === undefined) return '未配置定价'
-    var prefix = snapshot.currency === 'CNY' ? '¥' : ''
-    return prefix + Number(totals.cost).toFixed(2) + (snapshot.currency ? ' ' + esc(snapshot.currency) : '')
+  var currencies = ['CNY', 'USD']
+  function amountText(value, digits) {
+    if (value === undefined) return '—'
+    var formatted = value.toFixed(digits)
+    return value > 0 && Number(formatted) === 0 ? '<' + Math.pow(10, -digits).toFixed(digits) : formatted
+  }
+  function unpricedText(count) {
+    return '未计价：' + number(count) + ' 条用量样本'
+  }
+  function costCell(totals) {
+    var values = currencies.filter(function (currency) {
+      return totals.costByCurrency[currency] !== undefined
+    }).map(function (currency) {
+      return '<div>' + currency + ' ' + esc(amountText(totals.costByCurrency[currency], 2)) + '</div>'
+    }).join('')
+    return '<td>' + (values || '—') + (totals.unpricedUsageCount > 0
+      ? '<div class="foot">未计价 ' + number(totals.unpricedUsageCount) + ' 条</div>' : '') + '</td>'
   }
   function bucketLabel(startTime, granularity) {
     var d = new Date(startTime)
@@ -951,14 +1001,14 @@ export function renderUsageDashboard(): string {
     host.innerHTML = snapshot.models.map(function (entry) {
       var t = entry.totals
       return '<tr>'
-        + '<td style="text-align:left">' + esc(entry.model) + '</td>'
-        + '<td style="text-align:left">' + esc(entry.provider) + '</td>'
+        + '<td title="' + esc(entry.model) + '">' + esc(entry.model) + '</td>'
+        + '<td title="' + esc(entry.provider) + '">' + esc(entry.provider) + '</td>'
         + '<td>' + number(t.requestCount) + '</td>'
         + '<td>' + number(t.uncachedInputTokens) + '</td>'
         + '<td>' + number(t.cacheReadTokens) + '</td>'
         + '<td>' + number(t.outputTokens) + '</td>'
         + '<td>' + number(t.totalTokens) + '</td>'
-        + '<td>' + esc(costText(snapshot, t)) + '</td>'
+        + costCell(t)
         + '</tr>'
     }).join('')
   }
@@ -969,44 +1019,49 @@ export function renderUsageDashboard(): string {
     ]
     return palette[index % palette.length]
   }
-  function renderCostChart(series, granularity, snapshot) {
-    var host = $('costChart')
-    $('costCurrency').textContent = snapshot.currency || 'CNY'
+  function renderCostChart(series, granularity, currency) {
+    var host = $('costChart' + currency)
     if (!series || series.length === 0) {
       host.innerHTML = '<div class="empty">当前范围暂无数据</div>'
       return
     }
-    var hasCost = series.some(function (p) { return p.totals.cost !== undefined && p.totals.cost > 0 })
-    if (!hasCost) {
-      host.innerHTML = '<div class="empty">当前范围未产生费用（或未配置模型定价）</div>'
+    var amounts = series.map(function (p) { return p.totals.costByCurrency[currency] })
+    var unpriced = series.reduce(function (sum, p) { return sum + p.totals.unpricedUsageCount }, 0)
+    var note = unpriced > 0 ? '<p class="foot">' + unpricedText(unpriced) + '，未计入图表</p>' : ''
+    var max = Math.max.apply(null, amounts.map(function (amount) { return amount ?? 0 }))
+    if (max <= 0) {
+      var message = amounts.some(function (amount) { return amount !== undefined })
+        ? '当前范围的 ' + currency + ' 已计价金额为 0.00'
+        : '当前范围暂无 ' + currency + ' 已计价金额'
+      host.innerHTML = note + '<div class="empty">' + message + '</div>'
       return
     }
+    var models = series.map(function (point) {
+      return (point.models || []).filter(function (m) { return m.currency === currency && m.cost > 0 })
+    })
     var width = 900
     var height = 220
     var padX = 44
     var padY = 22
-    var modelColorMap = {}
+    var modelColorMap = Object.create(null)
     var colorIndex = 0
-    series.forEach(function (p) {
-      (p.models || []).forEach(function (m) {
+    models.forEach(function (entries) {
+      entries.forEach(function (m) {
         if (modelColorMap[m.model] === undefined) {
           modelColorMap[m.model] = modelColor(colorIndex++)
         }
       })
     })
-    var max = Math.max.apply(null, series.map(function (p) { return p.totals.cost || 0 }))
-    if (max <= 0) max = 1
     var step = (width - padX * 2) / Math.max(1, series.length - 1)
     var barWidth = Math.min(step * 0.72, 48)
-    var bars = series.map(function (point, index) {
+    var bars = models.map(function (entries, index) {
       var x = padX + step * index - barWidth / 2
       var stackY = height - padY
-      var segments = (point.models || []).filter(function (m) { return m.cost > 0 }).map(function (m) {
+      return entries.map(function (m) {
         var segHeight = (m.cost / max) * (height - padY * 2)
         stackY -= segHeight
-        return '<rect class="bar" data-index="' + index + '" x="' + x.toFixed(1) + '" y="' + stackY.toFixed(1) + '" width="' + barWidth.toFixed(1) + '" height="' + Math.max(0.5, segHeight).toFixed(1) + '" fill="' + modelColorMap[m.model] + '" rx="1"></rect>'
+        return '<rect class="bar" data-index="' + index + '" x="' + x.toFixed(1) + '" y="' + stackY.toFixed(1) + '" width="' + barWidth.toFixed(1) + '" height="' + Math.max(0.5, segHeight).toFixed(1) + '" style="fill:' + modelColorMap[m.model] + '" rx="1"></rect>'
       }).join('')
-      return segments
     }).join('')
     var labelEvery = Math.max(1, Math.ceil(series.length / 12))
     var labels = series.filter(function (_, index) { return index % labelEvery === 0 }).map(function (p, index) {
@@ -1015,23 +1070,22 @@ export function renderUsageDashboard(): string {
       return '<text x="' + x.toFixed(1) + '" y="' + (height - 5) + '" text-anchor="middle" fill="var(--muted)" font-size="10">'
         + esc(bucketLabel(p.startTime, granularity)) + '</text>'
     }).join('')
-    host.innerHTML = '<div class="chart-wrap">'
-      + '<svg viewBox="0 0 ' + width + ' ' + height + '" role="img" aria-label="消费金额趋势">'
+    host.innerHTML = note + '<div class="chart-wrap">'
+      + '<svg viewBox="0 0 ' + width + ' ' + height + '" role="img" aria-label="消费金额趋势（' + currency + '）">'
       + '<line class="axis" x1="' + padX + '" y1="' + (height - padY) + '" x2="' + (width - padX) + '" y2="' + (height - padY) + '"></line>'
       + bars + labels + '</svg>'
-      + '<div class="chart-tip" id="costTip"></div></div>'
+      + '<div class="chart-tip"></div></div>'
     var wrap = host.querySelector('.chart-wrap')
-    var tip = $('costTip')
-    var prefix = snapshot.currency === 'CNY' ? '¥' : ''
+    var tip = wrap.querySelector('.chart-tip')
     function showTip(index) {
       var p = series[index]
       var head = tooltipHead(p, granularity)
-      var total = p.totals.cost || 0
-      var rows = (p.models || []).filter(function (m) { return m.cost > 0 }).map(function (m) {
+      var rows = models[index].map(function (m) {
         return '<div class="tip-row"><span class="dot" style="background:' + modelColorMap[m.model] + '"></span>'
-          + esc(m.model) + '<span class="tip-val">' + prefix + m.cost.toFixed(4) + '</span></div>'
+          + esc(m.model) + '<span class="tip-val">' + currency + ' ' + esc(amountText(m.cost, 4)) + '</span></div>'
       }).join('')
-      tip.innerHTML = '<div class="tip-head"><span>' + esc(head) + '</span><span>' + prefix + Number(total).toFixed(4) + '</span></div>' + rows
+      tip.innerHTML = '<div class="tip-head"><span>' + esc(head) + '</span><span>' + currency + ' ' + esc(amountText(amounts[index], 4)) + '</span></div>' + rows
+        + (p.totals.unpricedUsageCount > 0 ? '<div class="foot">' + unpricedText(p.totals.unpricedUsageCount) + '</div>' : '')
       tip.style.opacity = '1'
     }
     Array.prototype.forEach.call(host.querySelectorAll('rect.bar'), function (rect) {
@@ -1055,79 +1109,31 @@ export function renderUsageDashboard(): string {
   }
 
   function aggregateSeriesByWeek(series) {
-    var groups = new Map()
-    for (var i = 0; i < series.length; i++) {
-      var p = series[i]
-      var d = new Date(p.startTime)
+    return aggregateSeries(series, function (d) {
       d.setHours(0, 0, 0, 0)
       var day = d.getDay()
       var diff = (day === 0 ? -6 : 1) - day
       d.setDate(d.getDate() + diff)
       var weekStart = d.getTime()
-      var group = groups.get(weekStart)
-      if (!group) {
-        group = {
-          startTime: weekStart,
-          endTime: weekStart + 7 * 86400000,
-          totals: {
-            requestCount: 0,
-            uncachedInputTokens: 0,
-            cacheReadTokens: 0,
-            cacheWriteTokens: 0,
-            outputTokens: 0,
-            totalTokens: 0,
-          },
-          modelsMap: {},
-        }
-        groups.set(weekStart, group)
-      }
-      var gt = group.totals
-      var pt = p.totals
-      gt.requestCount += pt.requestCount || 0
-      gt.uncachedInputTokens += pt.uncachedInputTokens || 0
-      gt.cacheReadTokens += pt.cacheReadTokens || 0
-      gt.cacheWriteTokens += pt.cacheWriteTokens || 0
-      gt.outputTokens += pt.outputTokens || 0
-      gt.totalTokens += pt.totalTokens || 0
-      if (pt.cost !== undefined) {
-        gt.cost = (gt.cost || 0) + pt.cost
-      }
-      if (p.models) {
-        for (var j = 0; j < p.models.length; j++) {
-          var m = p.models[j]
-          group.modelsMap[m.model] = (group.modelsMap[m.model] || 0) + (m.cost || 0)
-        }
-      }
-    }
-    var result = []
-    groups.forEach(function (group) {
-      var models = []
-      for (var modelName in group.modelsMap) {
-        models.push({ model: modelName, cost: group.modelsMap[modelName] })
-      }
-      result.push({
-        startTime: group.startTime,
-        endTime: group.endTime,
-        totals: group.totals,
-        models: models,
-      })
+      return [weekStart, weekStart + 7 * 86400000]
     })
-    result.sort(function (a, b) { return a.startTime - b.startTime })
-    return result
   }
 
   function aggregateSeriesByMonth(series) {
+    return aggregateSeries(series, function (d) {
+      return [new Date(d.getFullYear(), d.getMonth(), 1).getTime(), new Date(d.getFullYear(), d.getMonth() + 1, 1).getTime()]
+    })
+  }
+
+  function aggregateSeries(series, bounds) {
     var groups = new Map()
-    for (var i = 0; i < series.length; i++) {
-      var p = series[i]
-      var d = new Date(p.startTime)
-      var monthStart = new Date(d.getFullYear(), d.getMonth(), 1).getTime()
-      var monthEnd = new Date(d.getFullYear(), d.getMonth() + 1, 1).getTime()
-      var group = groups.get(monthStart)
+    series.forEach(function (p) {
+      var times = bounds(new Date(p.startTime))
+      var group = groups.get(times[0])
       if (!group) {
         group = {
-          startTime: monthStart,
-          endTime: monthEnd,
+          startTime: times[0],
+          endTime: times[1],
           totals: {
             requestCount: 0,
             uncachedInputTokens: 0,
@@ -1135,10 +1141,12 @@ export function renderUsageDashboard(): string {
             cacheWriteTokens: 0,
             outputTokens: 0,
             totalTokens: 0,
+            costByCurrency: {},
+            unpricedUsageCount: 0,
           },
-          modelsMap: {},
+          modelsMap: { CNY: new Map(), USD: new Map() },
         }
-        groups.set(monthStart, group)
+        groups.set(times[0], group)
       }
       var gt = group.totals
       var pt = p.totals
@@ -1148,22 +1156,26 @@ export function renderUsageDashboard(): string {
       gt.cacheWriteTokens += pt.cacheWriteTokens || 0
       gt.outputTokens += pt.outputTokens || 0
       gt.totalTokens += pt.totalTokens || 0
-      if (pt.cost !== undefined) {
-        gt.cost = (gt.cost || 0) + pt.cost
-      }
-      if (p.models) {
-        for (var j = 0; j < p.models.length; j++) {
-          var m = p.models[j]
-          group.modelsMap[m.model] = (group.modelsMap[m.model] || 0) + (m.cost || 0)
+      gt.unpricedUsageCount += pt.unpricedUsageCount
+      currencies.forEach(function (currency) {
+        var cost = pt.costByCurrency[currency]
+        if (cost !== undefined) {
+          gt.costByCurrency[currency] = (gt.costByCurrency[currency] ?? 0) + cost
         }
+      })
+      for (var m of p.models || []) {
+        var models = group.modelsMap[m.currency]
+        models.set(m.model, (models.get(m.model) ?? 0) + m.cost)
       }
-    }
+    })
     var result = []
     groups.forEach(function (group) {
       var models = []
-      for (var modelName in group.modelsMap) {
-        models.push({ model: modelName, cost: group.modelsMap[modelName] })
-      }
+      currencies.forEach(function (currency) {
+        group.modelsMap[currency].forEach(function (cost, model) {
+          models.push({ model: model, currency: currency, cost: cost })
+        })
+      })
       result.push({
         startTime: group.startTime,
         endTime: group.endTime,
@@ -1175,25 +1187,36 @@ export function renderUsageDashboard(): string {
     return result
   }
 
-  function render(snapshot) {
-    $('cost').textContent = costText(snapshot, snapshot.totals)
-    $('currency').textContent = snapshot.currency || ''
+  var sessionRankings
+  function render(snapshot, range, granularity) {
+    currencies.forEach(function (currency) {
+      $('cost' + currency).textContent = amountText(snapshot.totals.costByCurrency[currency], 2)
+    })
+    var unpriced = snapshot.totals.unpricedUsageCount
+    $('unpricedUsage').textContent = unpricedText(unpriced)
+    $('unpricedUsage').hidden = unpriced === 0
     $('requests').textContent = number(snapshot.totals.requestCount)
     $('totalTokens').textContent = number(snapshot.totals.totalTokens)
     $('outputTokens').textContent = number(snapshot.totals.outputTokens)
     renderBreakdown(snapshot.totals)
-    var range = $('range').value
-    var adapted = adaptSeriesForDisplay(snapshot.series, $('granularity').value, range)
+    var adapted = adaptSeriesForDisplay(snapshot.series, granularity, range)
     renderSeries(adapted.series, adapted.granularity)
-    renderCostChart(adapted.series, adapted.granularity, snapshot)
+    currencies.forEach(function (currency) {
+      renderCostChart(adapted.series, adapted.granularity, currency)
+    })
     renderModels(snapshot)
-    renderTopSessions(snapshot)
+    sessionRankings = snapshot.topSessionsByCurrency
+    renderSelectedRanking()
   }
-  function renderTopSessions(snapshot) {
+  function renderSelectedRanking() {
+    if (!sessionRankings) return
+    var currency = $('rankingCurrency').value
+    renderTopSessions(sessionRankings[currency], currency)
+  }
+  function renderTopSessions(rows, currency) {
     var host = $('topSessions')
-    var rows = snapshot.topSessions || []
     if (rows.length === 0) {
-      host.innerHTML = '<tr><td colspan="8" class="empty">暂无对话数据</td></tr>'
+      host.innerHTML = '<tr><td colspan="8" class="empty">当前范围暂无产生 ' + currency + ' 费用的对话</td></tr>'
       return
     }
     host.innerHTML = rows.map(function (entry) {
@@ -1203,37 +1226,45 @@ export function renderUsageDashboard(): string {
         ? new Date(entry.lastTime).toLocaleString('zh-CN', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' })
         : ''
       return '<tr>'
-        + '<td style="text-align:left; max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;" title="' + esc(label) + '">' + esc(label) + '</td>'
+        + '<td title="' + esc(label) + '">' + esc(label) + '</td>'
         + '<td>' + esc(when) + '</td>'
         + '<td>' + number(t.requestCount) + '</td>'
         + '<td>' + number(t.uncachedInputTokens) + '</td>'
         + '<td>' + number(t.cacheReadTokens) + '</td>'
         + '<td>' + number(t.outputTokens) + '</td>'
         + '<td>' + number(t.totalTokens) + '</td>'
-        + '<td>' + esc(costText(snapshot, t)) + '</td>'
+        + costCell(t)
         + '</tr>'
     }).join('')
   }
   function initChartTabs() {
-    var tabs = [
-      { tab: $('tabTokens'), panel: $('series') },
-      { tab: $('tabCost'), panel: $('costChart') },
-    ]
-    function select(tabId) {
-      tabs.forEach(function (entry) {
-        var active = entry.tab.id === tabId
-        entry.tab.classList.toggle('active', active)
-        entry.tab.setAttribute('aria-selected', active ? 'true' : 'false')
-        entry.panel.hidden = !active
+    var tabs = Array.from(document.querySelectorAll('.chart-tabs [role="tab"]'))
+    function select(selected) {
+      tabs.forEach(function (tab) {
+        var active = tab === selected
+        tab.classList.toggle('active', active)
+        tab.setAttribute('aria-selected', String(active))
+        tab.tabIndex = active ? 0 : -1
+        $(tab.getAttribute('aria-controls')).hidden = !active
       })
     }
-    tabs.forEach(function (entry) {
-      entry.tab.addEventListener('click', function () { select(entry.tab.id) })
+    tabs.forEach(function (tab, index) {
+      tab.addEventListener('click', function () { select(tab) })
+      tab.addEventListener('keydown', function (event) {
+        var next
+        if (event.key === 'ArrowLeft') next = (index + tabs.length - 1) % tabs.length
+        else if (event.key === 'ArrowRight') next = (index + 1) % tabs.length
+        else if (event.key === 'Home') next = 0
+        else if (event.key === 'End') next = tabs.length - 1
+        else return
+        event.preventDefault()
+        select(tabs[next])
+        tabs[next].focus()
+      })
     })
-    select('tabTokens')
+    select(tabs[0])
   }
-  function rangeParams() {
-    var range = $('range').value
+  function rangeParams(range) {
     if (range === 'all') return new URLSearchParams()
     var from = new Date()
     from.setHours(0, 0, 0, 0)
@@ -1261,25 +1292,28 @@ export function renderUsageDashboard(): string {
       }
     }
   }
+  var loadId = 0
   async function load() {
+    var id = ++loadId
     try {
       syncGranularity()
+      var range = $('range').value
       var granularity = $('granularity').value
       var model = $('model').value
-      var params = rangeParams()
+      var params = rangeParams(range)
       params.set('granularity', granularity)
       if (model) params.set('model', model)
       var response = await fetch('/api/token-usage-stats?' + params.toString(), { cache: 'no-store' })
       if (!response.ok) throw new Error('HTTP ' + response.status)
-      render(await response.json())
+      var snapshot = await response.json()
+      if (id === loadId) render(snapshot, range, granularity)
     } catch (error) {
-      console.error(error)
+      if (id === loadId) console.error(error)
     }
   }
 
   // --- 价格配置 Modal 控制逻辑 ---
   var defaultPricingConfig = {
-    currency: 'CNY',
     peakSchedule: {
       weekendOffpeak: true,
       intervals: [
@@ -1289,6 +1323,7 @@ export function renderUsageDashboard(): string {
     },
     pricing: {
       'deepseek-flash': {
+        currency: 'CNY',
         peak: {
           uncachedInputPerMillion: 2.0,
           cacheReadPerMillion: 0.04,
@@ -1303,6 +1338,7 @@ export function renderUsageDashboard(): string {
         }
       },
       'deepseek-v4-pro': {
+        currency: 'CNY',
         peak: {
           uncachedInputPerMillion: 9.0,
           cacheReadPerMillion: 0.3,
@@ -1441,10 +1477,10 @@ export function renderUsageDashboard(): string {
 
   function renderPriceFields(prefix, tier) {
     var t = tier || {}
-    return '<div class="field-grid">'
+    return '<div class="field-grid"' + (tier ? ' data-existing-tier="' + prefix + '"' : '') + '>'
       + '<div class="price-field"><label>未缓存输入</label><input type="number" step="any" min="0" class="inp-' + prefix + '-uncached" value="' + (t.uncachedInputPerMillion != null ? t.uncachedInputPerMillion : '') + '"></div>'
       + '<div class="price-field"><label>缓存命中读取</label><input type="number" step="any" min="0" class="inp-' + prefix + '-cache-read" value="' + (t.cacheReadPerMillion != null ? t.cacheReadPerMillion : '') + '"></div>'
-      + '<div class="price-field"><label>缓存写入</label><input type="number" step="any" min="0" class="inp-' + prefix + '-cache-write" value="' + (t.cacheWritePerMillion != null ? t.cacheWritePerMillion : '0') + '"></div>'
+      + '<div class="price-field"><label>缓存写入</label><input type="number" step="any" min="0" class="inp-' + prefix + '-cache-write" value="' + (t.cacheWritePerMillion != null ? t.cacheWritePerMillion : '') + '"></div>'
       + '<div class="price-field"><label>思考 / 输出</label><input type="number" step="any" min="0" class="inp-' + prefix + '-output" value="' + (t.outputPerMillion != null ? t.outputPerMillion : '') + '"></div>'
       + '</div>'
   }
@@ -1462,12 +1498,16 @@ export function renderUsageDashboard(): string {
       var val = item[1] || {}
       var isTiered = !!(val.peak || val.offpeak)
       var flat = !isTiered ? val : (val.peak || {})
-      var peak = val.peak || {}
-      var offpeak = val.offpeak || {}
+      var currencyOptions = '<option value="">待确认</option>' + currencies.map(function (currency) {
+        return '<option value="' + currency + '"' + (val.currency === currency ? ' selected' : '') + '>' + currency + '</option>'
+      }).join('')
 
       return '<div class="model-card" data-model-idx="' + idx + '">'
         + '<div class="model-card-head">'
         + '  <input type="text" class="model-name-input" value="' + esc(model) + '" placeholder="模型名称 (如 deepseek-chat)">'
+        + '  <label class="currency-control" for="modelCurrency' + idx + '">计费币种'
+        + '    <select class="model-currency" id="modelCurrency' + idx + '">' + currencyOptions + '</select>'
+        + '  </label>'
         + '  <div class="segmented-control">'
         + '    <label><input type="radio" name="mode_' + idx + '" value="flat" ' + (!isTiered ? 'checked' : '') + '><span class="seg-btn">统一固定价格</span></label>'
         + '    <label><input type="radio" name="mode_' + idx + '" value="tiered" ' + (isTiered ? 'checked' : '') + '><span class="seg-btn">分时峰谷计价</span></label>'
@@ -1490,7 +1530,7 @@ export function renderUsageDashboard(): string {
             + '    高峰时段单价'
             + '  </span>'
             + '</div>'
-            + renderPriceFields('peak', peak)
+            + renderPriceFields('peak', val.peak)
             + '</div>'
             + '<div class="tier-block">'
             + '<div class="tier-block-title">'
@@ -1501,7 +1541,7 @@ export function renderUsageDashboard(): string {
             + '    闲时 / 周末单价'
             + '  </span>'
             + '</div>'
-            + renderPriceFields('offpeak', offpeak)
+            + renderPriceFields('offpeak', val.offpeak)
             + '</div>')
           : ('<div class="tier-block">'
             + '<div class="tier-block-title">'
@@ -1549,20 +1589,28 @@ export function renderUsageDashboard(): string {
 
   function collectPricing() {
     var cards = document.querySelectorAll('#modelList .model-card')
-    var result = {}
+    var result = Object.create(null)
     cards.forEach(function (card) {
       var name = card.querySelector('.model-name-input').value.trim()
       if (!name) return
       var modeRadio = card.querySelector('.segmented-control input:checked, .tier-mode-toggle input:checked')
       var mode = modeRadio ? modeRadio.value : 'flat'
+      var rule
       if (mode === 'tiered') {
-        result[name] = {
-          peak: collectTierFromFields(card, 'peak'),
-          offpeak: collectTierFromFields(card, 'offpeak'),
+        rule = {}
+        var wasTiered = card.querySelector('.pricing-grids-container.is-split')
+        for (var tier of ['peak', 'offpeak']) {
+          var fields = collectTierFromFields(card, tier)
+          if (!wasTiered || Object.keys(fields).length || card.querySelector('[data-existing-tier="' + tier + '"]')) {
+            rule[tier] = fields
+          }
         }
       } else {
-        result[name] = collectTierFromFields(card, 'flat')
+        rule = collectTierFromFields(card, 'flat')
       }
+      var currency = card.querySelector('.model-currency').value
+      if (currencies.includes(currency)) rule.currency = currency
+      result[name] = rule
     })
     return result
   }
@@ -1570,29 +1618,28 @@ export function renderUsageDashboard(): string {
   async function openPricingModal() {
     try {
       var resp = await fetch('/api/token-usage-stats/pricing', { cache: 'no-store' })
-      var data = resp.ok ? await resp.json() : defaultPricingConfig
-      populateModalForm(data)
+      if (!resp.ok) throw new Error('HTTP ' + resp.status)
+      populateModalForm(await resp.json())
       $('pricingModal').hidden = false
+      $('closePricingModal').focus()
     } catch (e) {
-      populateModalForm(defaultPricingConfig)
-      $('pricingModal').hidden = false
+      showToast('读取价格配置失败，请重试：' + String(e), true)
     }
   }
 
   function closePricingModal() {
     $('pricingModal').hidden = true
+    $('openPricingModal').focus()
   }
 
   function populateModalForm(data) {
-    var curr = data.currency || 'CNY'
-    var radios = document.querySelectorAll('input[name="pricingCurrency"]')
-    radios.forEach(function (r) { r.checked = (r.value === curr) })
-
-    var ps = data.peakSchedule || defaultPricingConfig.peakSchedule
-    $('weekendOffpeak').checked = ps.weekendOffpeak !== false
-    renderIntervals(ps.intervals || defaultPricingConfig.peakSchedule.intervals)
-
-    var pricing = data.pricing || defaultPricingConfig.pricing
+    var ps = data && data.peakSchedule
+    var pricing = data && data.pricing
+    if (!ps || typeof ps.weekendOffpeak !== 'boolean' || !Array.isArray(ps.intervals) || !pricing || typeof pricing !== 'object' || Array.isArray(pricing)) {
+      throw new Error('价格配置响应格式不正确')
+    }
+    $('weekendOffpeak').checked = ps.weekendOffpeak
+    renderIntervals(ps.intervals)
     renderModelCards(pricing)
   }
 
@@ -1612,7 +1659,7 @@ export function renderUsageDashboard(): string {
       outputPerMillion: 8.0,
     }
     // 将新添加的模型排在最前面
-    var updated = {}
+    var updated = Object.create(null)
     updated[newKey] = newEntry
     for (var k in list) {
       if (Object.prototype.hasOwnProperty.call(list, k)) {
@@ -1639,8 +1686,8 @@ export function renderUsageDashboard(): string {
   })
 
   $('savePricingBtn').addEventListener('click', async function () {
-    var currencyRadio = document.querySelector('input[name="pricingCurrency"]:checked')
-    var currency = currencyRadio ? currencyRadio.value : 'CNY'
+    var saveButton = $('savePricingBtn')
+    if (saveButton.disabled) return
     var weekendOffpeak = $('weekendOffpeak').checked
     var intervalResult = collectIntervals()
 
@@ -1680,7 +1727,6 @@ export function renderUsageDashboard(): string {
 
     var pricing = collectPricing()
     var payload = {
-      currency: currency,
       peakSchedule: {
         weekendOffpeak: weekendOffpeak,
         intervals: intervalResult.intervals
@@ -1688,6 +1734,7 @@ export function renderUsageDashboard(): string {
       pricing: pricing
     }
 
+    saveButton.disabled = true
     try {
       var resp = await fetch('/api/token-usage-stats/pricing', {
         method: 'POST',
@@ -1695,7 +1742,7 @@ export function renderUsageDashboard(): string {
         body: JSON.stringify(payload)
       })
       var res = await resp.json()
-      if (res.ok) {
+      if (resp.ok && res.ok) {
         showToast('✅ 价格策略已保存并立即生效！', false)
         closePricingModal()
         load()
@@ -1704,6 +1751,8 @@ export function renderUsageDashboard(): string {
       }
     } catch (err) {
       showToast('网络保存失败：' + String(err), true)
+    } finally {
+      saveButton.disabled = false
     }
   })
 
@@ -1719,6 +1768,7 @@ export function renderUsageDashboard(): string {
   $('range').addEventListener('change', load)
   $('granularity').addEventListener('change', load)
   $('model').addEventListener('change', load)
+  $('rankingCurrency').addEventListener('change', renderSelectedRanking)
   load()
   setInterval(load, 10000)
 })()

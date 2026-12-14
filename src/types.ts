@@ -5,6 +5,12 @@
  * @module @deepseek-ai/dsh-token-usage-stats/types
  */
 
+/** Native currency for all the prices in a model's rule. */
+export type BillingCurrency = 'CNY' | 'USD'
+
+/** Amounts are never combined across currencies; a missing key is not zero. */
+export type CostByCurrency = Partial<Record<BillingCurrency, number>>
+
 /** Per-million-token price keys shared by a flat price and each time tier. */
 export interface ModelPriceTier {
   /** Per 1,000,000 uncached input tokens. */
@@ -28,6 +34,8 @@ export interface ModelPriceTier {
  * hour.
  */
 export interface ModelPricing extends ModelPriceTier {
+  /** Currency for the flat price or both tiers. Omit until confirmed to exclude the model from costs. */
+  readonly currency?: BillingCurrency
   /** Peak-hour prices (Beijing 09:00-12:00 and 14:00-18:00). */
   readonly peak?: ModelPriceTier
   /** Off-peak prices (all other Beijing hours). */
@@ -50,7 +58,6 @@ export interface PeakSchedule {
 
 /** Complete pricing settings payload for the API and storage. */
 export interface PricingConfigPayload {
-  readonly currency?: string | undefined
   readonly peakSchedule?: PeakSchedule | undefined
   readonly pricing: Record<string, ModelPricing>
 }
@@ -62,7 +69,7 @@ export interface PricingConfigPayload {
  * entry, that model's cost stays absent rather than being reported as zero.
  */
 export interface TokenUsageStatsConfig {
-  /** Display currency label for computed costs; omitted when no pricing is configured. */
+  /** Legacy display label, accepted on load but never used for billing. */
   readonly currency?: string | undefined
   /** Optional custom peak/off-peak schedule. */
   readonly peakSchedule?: Readonly<PeakSchedule> | undefined
@@ -84,12 +91,10 @@ export interface UsageTotals {
   readonly outputTokens: number
   /** Sum of the four disjoint token buckets. */
   readonly totalTokens: number
-  /**
-   * Computed cost; absent when any contributing usage record's model has no
-   * pricing entry. A partially priced scope never reports a partial sum as the
-   * full cost.
-   */
-  readonly cost?: number
+  /** Subtotals of priced usage, keyed by its native currency. */
+  readonly costByCurrency: Readonly<CostByCurrency>
+  /** Usage samples omitted from cost because their model has no price or no confirmed currency. */
+  readonly unpricedUsageCount: number
 }
 
 /** One provider/model pair's aggregate usage. */
@@ -114,7 +119,7 @@ export interface UsageSeriesPoint {
    * Cost by model in this bucket (peak/off-peak aware), used for stacked
    * breakdown charts; empty when no pricing is configured.
    */
-  readonly models?: readonly { model: string; cost: number }[]
+  readonly models: readonly { model: string; currency: BillingCurrency; cost: number }[]
 }
 
 /** Per-session aggregate for the top-consumers list. */
@@ -131,16 +136,14 @@ export interface SessionUsage {
 
 /** Immutable analytics snapshot served by {@link TokenUsageStats}. */
 export interface TokenUsageStatsSnapshot {
-  /** Optional display currency label from configuration. */
-  readonly currency?: string
   /** All-scope aggregate counters. */
   readonly totals: UsageTotals
   /** Per-provider/model aggregate counters. */
   readonly models: readonly ModelUsage[]
   /** Time-bucketed aggregate counters. */
   readonly series: readonly UsageSeriesPoint[]
-  /** Top-consuming sessions in the current scope, richest first. */
-  readonly topSessions: readonly SessionUsage[]
+  /** Up to 5 sessions with a positive cost in each currency, ranked separately. */
+  readonly topSessionsByCurrency: Readonly<Record<BillingCurrency, readonly SessionUsage[]>>
 }
 
 /** Filter and bucketing options for {@link TokenUsageStatsService.snapshot}. */

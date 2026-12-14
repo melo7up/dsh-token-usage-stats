@@ -16,6 +16,7 @@ const ID = 'dsh-token-usage-stats'
 /** Module-table specifiers the host provides at runtime for the client half. */
 const CLIENT_EXTERNALS = new Set([
   'react',
+  'react/jsx-runtime',
   'react-dom',
   'react-dom/client',
   '@deepseek-ai/cordis',
