@@ -9,12 +9,13 @@ import { Service } from '@deepseek-ai/cordis'
 import type { Context } from '@deepseek-ai/cordis'
 import z from '@deepseek-ai/schemastery'
 import { deepFreeze } from '@deepseek-ai/dsh-util-values'
-import type { TokenUsage } from '@deepseek-ai/dsh-llm'
+import type { GenerateOptions, StreamChunk, TokenUsage } from '@deepseek-ai/dsh-llm'
 import type { Session, SessionEvent, SessionId } from '@deepseek-ai/dsh-session'
 import type { SessionPersistence } from '@deepseek-ai/dsh-session-persistence'
 import type {} from '@deepseek-ai/dsh-host-webserver'
 import type {} from '@deepseek-ai/dsh-session-title'
-import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs'
+import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs'
+import { randomUUID } from 'node:crypto'
 import { zstdDecompress } from 'node:zlib'
 import os from 'node:os'
 import path from 'node:path'
@@ -49,6 +50,17 @@ interface RequestRecord {
 /** One provider-reported usage sample retained for one model call. */
 interface UsageRecord extends RequestRecord {
   readonly usage: TokenUsage
+}
+
+/** One persisted auxiliary LLM call captured from the `llm/stream` waterfall. */
+interface AuxiliaryUsageRecord {
+  readonly id: string
+  readonly sessionId: SessionId
+  readonly time: number
+  readonly provider: string
+  readonly model: string
+  readonly purpose: string
+  readonly usage?: TokenUsage
 }
 
 /** Per-session replay cursor and current route facts. */
@@ -101,6 +113,79 @@ function loadPersistedPricing(): TokenUsageStatsConfig | undefined {
 function savePersistedPricing(payload: PricingConfigPayload): void {
   const file = getPricingStoragePath()
   writeFileSync(file, JSON.stringify(payload, null, 2), 'utf8')
+}
+
+function hasPositiveTokens(usage: TokenUsage): boolean {
+  return usage.inputTokens > 0
+    || usage.outputTokens > 0
+    || (usage.cacheReadTokens ?? 0) > 0
+    || (usage.cacheWriteTokens ?? 0) > 0
+}
+
+function sanitizeUsage(raw: unknown): TokenUsage | undefined {
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return undefined
+  const obj = raw as Record<string, unknown>
+  if (!isNonNegativeFinite(obj.inputTokens) || !isNonNegativeFinite(obj.outputTokens)) {
+    return undefined
+  }
+  return {
+    inputTokens: obj.inputTokens,
+    outputTokens: obj.outputTokens,
+    ...(isNonNegativeFinite(obj.totalTokens) ? { totalTokens: obj.totalTokens } : {}),
+    ...(isNonNegativeFinite(obj.cacheReadTokens) ? { cacheReadTokens: obj.cacheReadTokens } : {}),
+    ...(isNonNegativeFinite(obj.cacheWriteTokens) ? { cacheWriteTokens: obj.cacheWriteTokens } : {}),
+    ...(isNonNegativeFinite(obj.reasoningTokens) ? { reasoningTokens: obj.reasoningTokens } : {}),
+  }
+}
+
+function getAuxiliaryStoragePath(): string {
+  return path.join(os.homedir(), '.dsh', 'token-usage-auxiliary.jsonl')
+}
+
+function appendPersistedAuxiliary(record: AuxiliaryUsageRecord): void {
+  const file = getAuxiliaryStoragePath()
+  const dir = path.dirname(file)
+  if (!existsSync(dir)) {
+    mkdirSync(dir, { recursive: true })
+  }
+  appendFileSync(file, `${JSON.stringify(record)}\n`, 'utf8')
+}
+
+function parsePersistedAuxiliaryLine(line: string): AuxiliaryUsageRecord | undefined {
+  const trimmed = line.trim()
+  if (!trimmed) return undefined
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(trimmed)
+  } catch {
+    return undefined
+  }
+  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return undefined
+  const obj = parsed as Record<string, unknown>
+  if (
+    typeof obj.id !== 'string' || obj.id.length === 0
+    || typeof obj.sessionId !== 'string' || obj.sessionId.length === 0
+    || typeof obj.provider !== 'string' || obj.provider.length === 0
+    || typeof obj.model !== 'string' || obj.model.length === 0
+    || typeof obj.purpose !== 'string' || obj.purpose.length === 0
+    || typeof obj.time !== 'number' || !Number.isFinite(obj.time)
+  ) {
+    return undefined
+  }
+  let usage: TokenUsage | undefined
+  if (obj.usage !== undefined) {
+    usage = sanitizeUsage(obj.usage)
+    if (usage === undefined) return undefined
+  }
+  return {
+    id: obj.id,
+    sessionId: obj.sessionId as SessionId,
+    time: obj.time,
+    provider: obj.provider,
+    model: obj.model,
+    purpose: obj.purpose,
+    ...(usage !== undefined ? { usage } : {}),
+  }
 }
 
 const ZSTD_MAGIC = 0xFD2FB528
@@ -397,6 +482,7 @@ export class TokenUsageStats extends Service {
   /** Persistent map from sessionId to last detected model/provider. */
   private readonly sessionModels = new Map<SessionId, { provider?: string | undefined; model?: string | undefined }>()
   private persistence: SessionPersistence | undefined
+  private auxiliaryFileRevision: string | undefined
   private lastRehydrateTime = 0
   private rehydrating: Promise<void> | undefined
   private firstRehydratePromise: Promise<void> | undefined
@@ -432,6 +518,7 @@ export class TokenUsageStats extends Service {
     this.config = validateConfig(merged)
 
     for (const session of ctx.sessions.list()) this._sync(session)
+    this._loadPersistedAuxiliary()
 
     // Immediately trigger initial rehydration so analytics are populated
     this.firstRehydratePromise = this._rehydrate().then(
@@ -566,6 +653,14 @@ export class TokenUsageStats extends Service {
     ctx.on('session/event', (session) => {
       this._sync(session)
     })
+    ctx.on('llm/stream', (options, next) => {
+      // LlmRequestPurposeMap may be empty in this package, so widen before comparing.
+      const purpose: string | undefined = options.purpose
+      if (purpose === undefined || purpose === 'compaction') {
+        return next()
+      }
+      return this._observeAuxiliaryStream(options, next(), purpose)
+    }, { global: true })
   }
 
   /** Return the currently effective pricing settings and schedule. */
@@ -761,6 +856,7 @@ export class TokenUsageStats extends Service {
    * fold after the replayed seq.
    */
   private async _rehydrate(sessionPersistence?: SessionPersistence): Promise<void> {
+    this._loadPersistedAuxiliary()
     const sp = sessionPersistence ?? this.persistence
     if (sp) this.persistence = sp
 
@@ -859,6 +955,23 @@ export class TokenUsageStats extends Service {
         }
         break
       }
+      case 'assistant/attempt': {
+        const stream = event.data.stream
+        let lastUsage: TokenUsage | undefined
+        for (let i = stream.length - 1; i >= 0; i--) {
+          const item = stream[i]
+          if (item?.type === 'chunk' && item.chunk.type === 'usage') {
+            lastUsage = item.chunk.usage
+            break
+          }
+        }
+        if (lastUsage !== undefined && hasPositiveTokens(lastUsage)) {
+          const callId = `attempt:${event.seq}`
+          this._recordRequest(session, state, event.time, callId)
+          this._recordUsage(session, state, event.time, callId, lastUsage)
+        }
+        break
+      }
       case 'session/title':
         this.titles.set(session, event.data.title)
         break
@@ -888,6 +1001,85 @@ export class TokenUsageStats extends Service {
           if (usage !== undefined) this._recordUsage(session, route, event.time, callId, usage)
         }
         break
+      }
+    }
+  }
+
+  /** Load persisted auxiliary LLM calls if the file exists and has changed. */
+  private _loadPersistedAuxiliary(): void {
+    try {
+      const file = getAuxiliaryStoragePath()
+      if (!existsSync(file)) return
+      const st = statSync(file)
+      const rev = `${Math.floor(st.mtimeMs)}-${st.size}`
+      if (this.auxiliaryFileRevision === rev) return
+      const raw = readFileSync(file, 'utf8')
+      for (const line of raw.split('\n')) {
+        const record = parsePersistedAuxiliaryLine(line)
+        if (record !== undefined) {
+          this._ingestAuxiliaryRecord(record)
+        }
+      }
+      this.auxiliaryFileRevision = rev
+    } catch {
+      // Corrupt or missing auxiliary file must not break startup or rehydration.
+    }
+  }
+
+  /** Record one auxiliary LLM call into in-memory analytics idempotently. */
+  private _ingestAuxiliaryRecord(record: AuxiliaryUsageRecord): void {
+    const callId = `aux:${record.id}`
+    const route = { provider: record.provider, model: record.model }
+    this._recordRequest(record.sessionId, route, record.time, callId)
+    if (record.usage !== undefined) {
+      this._recordUsage(record.sessionId, route, record.time, callId, record.usage)
+    }
+  }
+
+  /** Observe an auxiliary LLM stream, passthrough chunks, and record usage on completion. */
+  private async *_observeAuxiliaryStream(
+    options: GenerateOptions,
+    stream: AsyncIterable<StreamChunk>,
+    purpose: string,
+  ): AsyncIterable<StreamChunk> {
+    let lastUsage: TokenUsage | undefined
+    let finishedNormally = false
+    try {
+      for await (const chunk of stream) {
+        if (chunk.type === 'usage') {
+          lastUsage = chunk.usage
+        } else if (chunk.type === 'finish' && chunk.reason.kind !== 'error' && chunk.reason.kind !== 'aborted') {
+          finishedNormally = true
+        }
+        yield chunk
+      }
+    } finally {
+      try {
+        const sanitized = lastUsage !== undefined ? sanitizeUsage(lastUsage) : undefined
+        const hasUsage = sanitized !== undefined && hasPositiveTokens(sanitized)
+        if (finishedNormally || hasUsage) {
+          const time = Date.now()
+          const record: AuxiliaryUsageRecord = {
+            id: `${time}-${randomUUID()}`,
+            sessionId: (options.sessionId ?? ('auxiliary' as SessionId)),
+            time,
+            provider: options.provider,
+            model: options.model,
+            purpose,
+            ...(sanitized !== undefined ? { usage: sanitized } : {}),
+          }
+          this._ingestAuxiliaryRecord(record)
+          try {
+            appendPersistedAuxiliary(record)
+            // Update revision so the next _rehydrate doesn't redundantly re-read what we just wrote.
+            const st = statSync(getAuxiliaryStoragePath())
+            this.auxiliaryFileRevision = `${Math.floor(st.mtimeMs)}-${st.size}`
+          } catch {
+            // Persistence failure must never disrupt or throw into an LLM stream.
+          }
+        }
+      } catch {
+        // Analytics errors must never disrupt an LLM stream.
       }
     }
   }

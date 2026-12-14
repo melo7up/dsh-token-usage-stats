@@ -14,13 +14,14 @@ export function renderUsageDashboard(): string {
   // Both tables share column widths; the model or conversation column takes the remaining space.
   const usageColumns = `<colgroup>
           <col>
-          <col style="width:118px">
-          <col style="width:64px">
-          <col style="width:102px">
-          <col style="width:114px">
-          <col style="width:82px">
-          <col style="width:106px">
-          <col style="width:82px">
+          <col style="width:100px">
+          <col style="width:56px">
+          <col style="width:96px">
+          <col style="width:108px">
+          <col style="width:86px">
+          <col style="width:74px">
+          <col style="width:96px">
+          <col style="width:80px">
         </colgroup>`
   return `<!doctype html>
 <html lang="zh-CN">
@@ -215,8 +216,8 @@ export function renderUsageDashboard(): string {
   .bar-row .pct { color: var(--muted); font-size: 11px; margin-left: 10px; white-space: nowrap; }
   .table-card { min-width: 0; }
   .tableWrap { width: 100%; overflow-x: auto; }
-  .tableWrap table { width: 100%; min-width: 808px; border-collapse: collapse; font-size: 12px; table-layout: fixed; }
-  .tableWrap :is(th, td) { text-align: right; padding: 6px 8px; border-bottom: 1px solid var(--line); }
+  .tableWrap table { width: 100%; min-width: 836px; border-collapse: collapse; font-size: 12px; table-layout: fixed; }
+  .tableWrap :is(th, td) { text-align: right; padding: 6px 6px; border-bottom: 1px solid var(--line); }
   .tableWrap :is(th, td):nth-child(-n+2) { text-align: left; }
   .tableWrap th { color: var(--muted); font-weight: 500; white-space: nowrap; }
   .tableWrap td { font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
@@ -726,6 +727,7 @@ export function renderUsageDashboard(): string {
             <th scope="col">请求数</th>
             <th scope="col">输入（未命中）</th>
             <th scope="col">输入（命中缓存）</th>
+            <th scope="col">缓存写入</th>
             <th scope="col">输出</th>
             <th scope="col">Tokens</th>
             <th scope="col">已计价金额</th>
@@ -756,6 +758,7 @@ export function renderUsageDashboard(): string {
             <th scope="col">请求数</th>
             <th scope="col">输入（未命中）</th>
             <th scope="col">输入（命中缓存）</th>
+            <th scope="col">缓存写入</th>
             <th scope="col">输出</th>
             <th scope="col">Tokens</th>
             <th scope="col">已计价金额</th>
@@ -901,6 +904,7 @@ export function renderUsageDashboard(): string {
   function renderBreakdown(totals) {
     var rows = [
       ['输入（命中缓存）', totals.cacheReadTokens],
+      ['输入（缓存写入）', totals.cacheWriteTokens],
       ['输入（未命中缓存）', totals.uncachedInputTokens],
       ['输出', totals.outputTokens],
     ]
@@ -919,7 +923,12 @@ export function renderUsageDashboard(): string {
     }).join('')
   }
   function tokenColor(label) {
-    var palette = { '输入（命中缓存）': '#7cb8e8', '输入（未命中缓存）': '#3b82f6', '输出': '#1d4ed8' }
+    var palette = {
+      '输入（命中缓存）': '#7cb8e8',
+      '输入（缓存写入）': '#8b5cf6',
+      '输入（未命中缓存）': '#3b82f6',
+      '输出': '#1d4ed8',
+    }
     return palette[label] || '#3b82f6'
   }
   function renderSeries(series, granularity) {
@@ -964,6 +973,7 @@ export function renderUsageDashboard(): string {
       var head = tooltipHead(p, granularity)
       var rows = [
         ['输入（命中缓存）', t.cacheReadTokens],
+        ['输入（缓存写入）', t.cacheWriteTokens],
         ['输入（未命中缓存）', t.uncachedInputTokens],
         ['输出', t.outputTokens],
       ].filter(function (row) { return row[1] > 0 }).map(function (row) {
@@ -995,7 +1005,7 @@ export function renderUsageDashboard(): string {
 
     var host = $('modelRows')
     if (!snapshot.models || snapshot.models.length === 0) {
-      host.innerHTML = '<tr><td colspan="8" class="empty">暂无数据</td></tr>'
+      host.innerHTML = '<tr><td colspan="9" class="empty">暂无数据</td></tr>'
       return
     }
     host.innerHTML = snapshot.models.map(function (entry) {
@@ -1006,6 +1016,7 @@ export function renderUsageDashboard(): string {
         + '<td>' + number(t.requestCount) + '</td>'
         + '<td>' + number(t.uncachedInputTokens) + '</td>'
         + '<td>' + number(t.cacheReadTokens) + '</td>'
+        + '<td>' + number(t.cacheWriteTokens) + '</td>'
         + '<td>' + number(t.outputTokens) + '</td>'
         + '<td>' + number(t.totalTokens) + '</td>'
         + costCell(t)
@@ -1216,7 +1227,7 @@ export function renderUsageDashboard(): string {
   function renderTopSessions(rows, currency) {
     var host = $('topSessions')
     if (rows.length === 0) {
-      host.innerHTML = '<tr><td colspan="8" class="empty">当前范围暂无产生 ' + currency + ' 费用的对话</td></tr>'
+      host.innerHTML = '<tr><td colspan="9" class="empty">当前范围暂无产生 ' + currency + ' 费用的对话</td></tr>'
       return
     }
     host.innerHTML = rows.map(function (entry) {
@@ -1231,6 +1242,7 @@ export function renderUsageDashboard(): string {
         + '<td>' + number(t.requestCount) + '</td>'
         + '<td>' + number(t.uncachedInputTokens) + '</td>'
         + '<td>' + number(t.cacheReadTokens) + '</td>'
+        + '<td>' + number(t.cacheWriteTokens) + '</td>'
         + '<td>' + number(t.outputTokens) + '</td>'
         + '<td>' + number(t.totalTokens) + '</td>'
         + costCell(t)

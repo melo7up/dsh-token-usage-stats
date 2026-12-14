@@ -11,6 +11,8 @@ This independent version, maintained by [melo7up](https://github.com/melo7up), i
 ## Changes from upstream v0.3.15
 
 - **Context-compaction calls are counted**: when DSH compacts a long conversation it makes one extra model call to write the summary. That usage is stored in `compaction/summary` events and upstream ignored it. Requests, tokens, and cost now include those calls.
+- **Auxiliary LLM calls & billed attempts**: intercepts and persists auxiliary calls (such as `session-title` and `timeline-report`) via the `llm/stream` waterfall to `~/.dsh/token-usage-auxiliary.jsonl`, and folds billed `assistant/attempt` events so no usage is missed.
+- **Cache-write token visibility**: surfaces `cacheWriteTokens` across the Token Breakdown bars, Tokens trend tooltip, and both the per-model and top-sessions tables.
 - **DSH 0.3.0-rc.1 and React 19 support**: `package.json` declares `engines.dsh: ^0.3.0-rc.1`, and the browser bundle no longer inlines the React 18 JSX runtime; it uses the React 19 provided by the host.
 - **Per-model billing currency**: each model is priced in CNY or USD, and the overview, charts, and top sessions are totaled per currency without conversion (see Config).
 - **Three chart tabs**: Tokens trend, spending (CNY), and spending (USD) switch directly. The top sessions table has its own currency selector, independent of the chart.
@@ -34,7 +36,17 @@ Click **价格配置** (Pricing settings) at the top right. Each model can use i
 
 ## Install
 
-This version targets DSH `^0.3.0-rc.1`, meaning 0.3.0-rc.1 and later 0.3.x releases; DSH will block it again at 0.4.0. That version declaration makes DSH 0.2.x refuse to load it, and the browser side is built against the React 19 provided by the host. Build and package it from source:
+This version targets DSH `^0.3.0-rc.1`, meaning 0.3.0-rc.1 and later 0.3.x releases; DSH will block it again at 0.4.0. That version declaration makes DSH 0.2.x refuse to load it, and the browser side is built against the React 19 provided by the host.
+
+### Option 1: Install directly from GitHub (Recommended)
+
+The repository ships pre-built `lib/` artifacts, so you can install it directly in DSH plugin manager or via CLI (remove any existing plugin of the same name first):
+
+```sh
+dsh plugin --profile desktop add github:melo7up/dsh-token-usage-stats
+```
+
+### Option 2: Build and package from source
 
 ```sh
 git clone https://github.com/melo7up/dsh-token-usage-stats.git

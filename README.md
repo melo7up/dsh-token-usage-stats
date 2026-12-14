@@ -11,6 +11,8 @@
 ## 相对上游 v0.3.15 的改动
 
 - **补计上下文压缩调用**：DSH 压缩长对话时会额外调用一次模型来生成摘要，这部分用量记录在 `compaction/summary` 事件里，上游没有统计。现在这类调用也计入请求数、Token 和费用。
+- **补全后台辅助调用与失败尝试统计**：通过 `llm/stream` 拦截并持久化标题生成（`session-title`）、时间线总结（`timeline-report`）等辅助 LLM 调用用量到 `~/.dsh/token-usage-auxiliary.jsonl`，并折叠已计费的 `assistant/attempt` 尝试记录，避免遗漏统计。
+- **补齐缓存写入展示**：在「Token 构成」、Tokens 趋势图 tooltip 以及「按模型统计」「消耗 TOP 5 对话」明细表中新增「缓存写入（`cacheWriteTokens`）」维度。
 - **适配 DSH 0.3.0-rc.1 与 React 19**：`package.json` 增加 `engines.dsh: ^0.3.0-rc.1`；浏览器端不再打包 React 18 的 JSX 运行时，改用宿主提供的 React 19。
 - **按模型设置计费币种**：每个模型单独选择 CNY 或 USD，概览、趋势和 TOP 5 按币种分开统计，不换汇、不相加（详见「配置」）。
 - **趋势卡片三个页签**：「Tokens 趋势」「消费金额（CNY）」「消费金额（USD）」直接切换；「消耗 TOP 5 对话」有自己独立的币种下拉，两者互不影响。
@@ -34,7 +36,17 @@
 
 ## 安装
 
-本分支面向 DSH `^0.3.0-rc.1`，即 0.3.0-rc.1 及以上的 0.3.x 版本；DSH 升到 0.4.0 时会再次被拦。这个版本声明会让 DSH 0.2.x 拒绝加载它，浏览器端也按宿主提供的 React 19 构建。从源码构建并打包：
+本分支面向 DSH `^0.3.0-rc.1`，即 0.3.0-rc.1 及以上的 0.3.x 版本；DSH 升到 0.4.0 时会再次被拦。这个版本声明会让 DSH 0.2.x 拒绝加载它，浏览器端也按宿主提供的 React 19 构建。
+
+### 方式一：直接从 GitHub 在线安装（推荐）
+
+仓库已包含预构建的 `lib/` 产物，可直接在 DSH 插件管理页添加，或通过 CLI 安装（如果已安装同名旧版，先移除）：
+
+```sh
+dsh plugin --profile desktop add github:melo7up/dsh-token-usage-stats
+```
+
+### 方式二：从源码构建并本地打包
 
 ```sh
 git clone https://github.com/melo7up/dsh-token-usage-stats.git

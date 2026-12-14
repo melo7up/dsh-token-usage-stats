@@ -1,4 +1,10 @@
-lib/
+lib/*
+!lib/index.js
+!lib/invariant.js
+!lib/client.js
+!lib/types/
+lib/types/**/*.js
+lib/types/**/*.map
 node_modules/
 *.tsbuildinfo
 
