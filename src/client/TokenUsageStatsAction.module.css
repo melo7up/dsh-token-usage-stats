@@ -48,7 +48,7 @@
 
 /* Override the host's 380px dialog width regardless of stylesheet order. */
 .dialog[role='dialog'] {
-  width: min(960px, 100%);
+  width: min(1080px, 100%);
 }
 
 /* The iframe body should fill the modal without extra side padding. */

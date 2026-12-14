@@ -14,13 +14,13 @@ export function renderUsageDashboard(): string {
   // Both tables share column widths; the model or conversation column takes the remaining space.
   const usageColumns = `<colgroup>
           <col>
-          <col style="width:100px">
-          <col style="width:56px">
-          <col style="width:96px">
-          <col style="width:108px">
-          <col style="width:86px">
-          <col style="width:74px">
-          <col style="width:96px">
+          <col style="width:94px">
+          <col style="width:52px">
+          <col style="width:94px">
+          <col style="width:106px">
+          <col style="width:82px">
+          <col style="width:70px">
+          <col style="width:94px">
           <col style="width:80px">
         </colgroup>`
   return `<!doctype html>
@@ -216,8 +216,8 @@ export function renderUsageDashboard(): string {
   .bar-row .pct { color: var(--muted); font-size: 11px; margin-left: 10px; white-space: nowrap; }
   .table-card { min-width: 0; }
   .tableWrap { width: 100%; overflow-x: auto; }
-  .tableWrap table { width: 100%; min-width: 836px; border-collapse: collapse; font-size: 12px; table-layout: fixed; }
-  .tableWrap :is(th, td) { text-align: right; padding: 6px 6px; border-bottom: 1px solid var(--line); }
+  .tableWrap table { width: 100%; min-width: 800px; border-collapse: collapse; font-size: 12px; table-layout: fixed; }
+  .tableWrap :is(th, td) { text-align: right; padding: 6px 5px; border-bottom: 1px solid var(--line); }
   .tableWrap :is(th, td):nth-child(-n+2) { text-align: left; }
   .tableWrap th { color: var(--muted); font-weight: 500; white-space: nowrap; }
   .tableWrap td { font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }

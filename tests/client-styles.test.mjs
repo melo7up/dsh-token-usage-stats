@@ -37,7 +37,7 @@ test('activating the client replaces stale plugin CSS and disposes its own style
   })
   assert.equal(installed, fresh)
   assert.equal(fresh.dataset.pluginCss, 'dsh-token-usage-stats/client.js')
-  assert.match(fresh.textContent, /\.[\w]+_dialog\[role=dialog\]\{width:min\(960px,100%\)\}/)
+  assert.match(fresh.textContent, /\.[\w]+_dialog\[role=dialog\]\{width:min\(1080px,100%\)\}/)
   dispose()
   assert.equal(installed, undefined)
 })
