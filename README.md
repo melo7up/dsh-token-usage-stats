@@ -46,7 +46,7 @@
 2. 切换到顶部 **发现** 标签页 → 点击 **添加索引源** → 粘贴以下地址保存：
 
 ```text
-git+https://github.com/melo7up/dsh-wait-reply.git?ref=dsh-index
+git+https://github.com/melo7up/dsh-token-usage-stats.git?ref=dsh-index
 ```
 
 3. 在列表中找到 **Token 用量统计** 点击安装；后续有新版本时，**发现**页会直接显示 **更新** 按钮（兼容现有的 GitHub 安装，无需卸载重装）。
@@ -136,8 +136,8 @@ pnpm run release -- --dry-run            # 仅预览，不修改文件或推送
 ```
 
 推送到 `main` 分支后：
-- 本地 `release` 脚本会立即把最新提交同步写入共享索引 `melo7up/dsh-wait-reply` 的 `dsh-index` 分支 `index.json`。
-- GitHub Actions 会自动执行类型检查、构建与测试，并自动创建 `vX.Y.Z` 标签与 GitHub Release。
+- 本地 `release` 脚本会立即把最新提交同步写入本仓库自己的 `dsh-index` 分支 `index.json`。
+- GitHub Actions 会自动执行类型检查、构建与测试、创建 `vX.Y.Z` 标签与 GitHub Release，并刷新本仓库的 `dsh-index` 分支索引。
 
 ## 仓库与反馈
 

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
-import { collectRepoPluginEntry, validateMarketIndex } from '../tools/market-index.mjs'
+import { buildMarketIndex, collectRepoPluginEntry, validateMarketIndex } from '../tools/market-index.mjs'
 import { bumpVersion, parseReleaseArgs } from '../tools/release.mjs'
 
 const repoRoot = fileURLToPath(new URL('..', import.meta.url))
@@ -60,11 +60,9 @@ test('collectRepoPluginEntry builds valid format-1 entry and skips tags without 
   assert.ok(entry.versions.some((v) => v.version === '0.3.20'))
   assert.ok(!entry.versions.some((v) => v.version === '0.3.15'))
   assert.ok(entry.versions.every((v) => v.source.type === 'git' && /^[0-9a-f]{40}$/.test(v.source.commit)))
-  validateMarketIndex({
-    format: 1,
-    title: { en: 'Test' },
-    plugins: [entry],
-  })
+  const index = buildMarketIndex(repoRoot)
+  assert.equal(index.plugins.length, 1)
+  assert.equal(index.plugins[0].name, 'dsh-token-usage-stats')
 })
 
 test('validateMarketIndex rejects invalid commit SHA, relative icon, and missing en title', () => {
