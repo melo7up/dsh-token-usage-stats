@@ -1,6 +1,6 @@
 {
   "name": "dsh-token-usage-stats",
-  "version": "0.3.20",
+  "version": "0.3.21",
   "description": "DSH web plugin: cross-session token usage, request count, and optional cost analytics (ctx.tokenUsageStats), with a self-contained dashboard page and a sidebar footer entry.",
   "type": "module",
   "main": "lib/index.js",
@@ -59,12 +59,17 @@
     "typecheck": "tsc -p tsconfig.build.json --noEmit",
     "bundle": "tsdown",
     "watch": "tsdown --watch",
+    "release": "node tools/release.mjs",
     "prepublishOnly": "npm run build"
   },
   "license": "MIT",
+  "homepage": "https://github.com/melo7up/dsh-token-usage-stats#readme",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/melo7up/dsh-token-usage-stats.git"
+  },
+  "bugs": {
+    "url": "https://github.com/melo7up/dsh-token-usage-stats/issues"
   },
   "keywords": [
     "dsh",
@@ -95,8 +100,7 @@
     "react": "^19.3.1"
   },
   "dependencies": {
-    "@deepseek-ai/schemastery": "^3.18.0",
-    "semver": "^7.8.5"
+    "@deepseek-ai/schemastery": "^3.18.0"
   },
   "devDependencies": {
     "@deepseek-ai/cordis": "4.0.4",
@@ -115,7 +119,6 @@
     "@deepseek-ai/schemastery": "3.18.4",
     "@types/node": "^22.20.0",
     "@types/react": "~19.3",
-    "@types/semver": "^7.8.0",
     "lightningcss": "^1.32.0",
     "react": "^19.3.1",
     "tsdown": "0.22.2",

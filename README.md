@@ -38,11 +38,20 @@
 
 本分支声明兼容 DSH `^0.3.0-rc.1 || ^0.4.0-rc.1`，覆盖从各自 `rc.1` 开始的 0.3.x 与 0.4.x 版本。暂不声明支持 DSH 0.5.x 或更高版本。
 
-### 方式一：直接从 GitHub 在线安装（推荐）
+### 方式一：通过 DSH「自定义插件索引」订阅安装与更新（推荐）
 
-仓库已包含预构建的 `lib/` 产物。从[本仓库的版本标签](https://github.com/melo7up/dsh-token-usage-stats/tags)打开要安装的版本，复制该版本的完整提交 SHA，附在 `github:melo7up/dsh-token-usage-stats#` 后，再粘贴到 DSH 的「插件 → 我的 → 添加插件」。固定提交才能在更新失败时恢复原来的代码。若本机已有同名插件，需要先移除。
+无需 npm 账号，直接使用 GitHub 仓库订阅：
 
-从 `0.3.19` 起，在支持 Git 更新的 DSH 中可打开「插件 → 我的 → Token 用量统计」，点「检查 GitHub 更新」。它只查询此仓库的稳定版本标签（`v` 加三段版本号），不会自动安装，也不会去精选市场查同名包。发现兼容的新版本后，点「确认更新」才会由 DSH 安装该固定提交；安装失败时 DSH 会尝试恢复旧版。每次发版需推送对应的 Git 标签，仅将改动推到 `main` 不会触发此入口的更新。
+1. 打开 DSH **插件** → 左侧「实验性插件」中开启 **自定义插件索引**。
+2. 切换到顶部 **发现** 标签页 → 点击 **添加索引源** → 粘贴以下地址保存：
+
+```text
+git+https://github.com/melo7up/dsh-wait-reply.git?ref=dsh-index
+```
+
+3. 在列表中找到 **Token 用量统计** 点击安装；后续有新版本时，**发现**页会直接显示 **更新** 按钮（兼容现有的 GitHub 安装，无需卸载重装）。
+
+> 注意：npm 上同名的 `dsh-token-usage-stats` 是上游原作者项目，并非本分支。
 
 ### 方式二：从源码构建并本地打包
 
@@ -108,13 +117,27 @@ python3 tools/import-deepseek-usage.py "$HOME/Downloads/usage_data.zip" --date 2
             outputPerMillion: 10
 ```
 
-## 开发
+## 开发与发布
 
 ```sh
 pnpm install --frozen-lockfile
 pnpm run build # tsc -> lib/types, tsdown -> lib/index.js + lib/client.js
 pnpm test      # 先构建，再跑用量汇总和计费回归测试
 ```
+
+发布新版本时，可直接使用一键脚本（自动递增版本号、执行类型检查/构建/测试、提交并推送到 `main`）：
+
+```sh
+pnpm run release                         # patch 递增，如 0.3.21 -> 0.3.22
+pnpm run release -- minor                # minor 递增，如 0.3.21 -> 0.4.0
+pnpm run release -- major                # major 递增，如 0.3.21 -> 1.0.0
+pnpm run release -- 0.3.21 -m "说明"     # 指定版本号与提交信息
+pnpm run release -- --dry-run            # 仅预览，不修改文件或推送
+```
+
+推送到 `main` 分支后：
+- 本地 `release` 脚本会立即把最新提交同步写入共享索引 `melo7up/dsh-wait-reply` 的 `dsh-index` 分支 `index.json`。
+- GitHub Actions 会自动执行类型检查、构建与测试，并自动创建 `vX.Y.Z` 标签与 GitHub Release。
 
 ## 仓库与反馈
 

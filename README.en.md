@@ -38,11 +38,20 @@ Click **价格配置** (Pricing settings) at the top right. Each model can use i
 
 This version declares compatibility with DSH `^0.3.0-rc.1 || ^0.4.0-rc.1`, covering the 0.3.x and 0.4.x lines from their respective `rc.1` releases onward. DSH 0.5.x and later are not declared compatible.
 
-### Option 1: Install directly from GitHub (Recommended)
+### Option 1: Subscribe via DSH custom plugin index (Recommended)
 
-The repository ships pre-built `lib/` artifacts. Open a version from [this repository's tags](https://github.com/melo7up/dsh-token-usage-stats/tags), copy its full commit SHA, append it to `github:melo7up/dsh-token-usage-stats#`, and paste the result into **Plugins → Mine → Add plugin**. A pinned commit lets DSH restore the exact previous copy if an update fails. Remove any existing plugin of the same name before changing its source.
+No npm account required—install and update directly from GitHub:
 
-Starting with `0.3.19`, on DSH versions with Git update support, open **Plugins → Mine → Token usage → Check GitHub updates**. It checks stable `v` plus three-part version tags from this repository only, without querying a marketplace or installing anything automatically. Choose **Confirm update** to let DSH install the pinned commit of a compatible release. DSH tries to restore the previous copy if installation fails. Push the corresponding Git tag when releasing a version; pushing only to `main` does not make it an update through this entry.
+1. Open DSH **Plugins** → enable **Custom plugin index** under Experimental plugins.
+2. Open the **Discover** tab → click **Add index source** → paste:
+
+```text
+git+https://github.com/melo7up/dsh-wait-reply.git?ref=dsh-index
+```
+
+3. Find **Token usage stats** and click **Install** (or **Update** if you already installed it from GitHub).
+
+> Note: the `dsh-token-usage-stats` package on npm is the upstream project, not this version.
 
 ### Option 2: Build and package from source
 
@@ -108,13 +117,27 @@ Example override in the profile's own `cordis.patch.yml`:
             outputPerMillion: 10
 ```
 
-## Development
+## Development and Release
 
 ```sh
 pnpm install --frozen-lockfile
 pnpm run build # tsc -> lib/types, tsdown -> lib/index.js + lib/client.js
 pnpm test      # build first, then run aggregation and pricing regression tests
 ```
+
+To release a new version, use the release script (bumps `version`, runs typecheck/build/tests, commits, and pushes to `main`):
+
+```sh
+pnpm run release                         # bump patch, e.g. 0.3.21 -> 0.3.22
+pnpm run release -- minor                # bump minor, e.g. 0.3.21 -> 0.4.0
+pnpm run release -- major                # bump major, e.g. 0.3.21 -> 1.0.0
+pnpm run release -- 0.3.21 -m "message"  # explicit version and commit message
+pnpm run release -- --dry-run            # preview without modifying or pushing
+```
+
+Once pushed to `main`:
+- The local `release` script updates the shared `dsh-index` branch `index.json` in `melo7up/dsh-wait-reply`.
+- GitHub Actions runs typecheck, build, and tests, and automatically creates the `vX.Y.Z` tag and GitHub Release.
 
 ## Repository
 

@@ -7,7 +7,6 @@ import type {} from '@deepseek-ai/dsh-client-locale/client'
 import type {} from '@deepseek-ai/dsh-client-ui-renderer/client'
 import type {} from '@deepseek-ai/dsh-client-ui-sidebar/client'
 import { TokenUsageStatsAction } from './TokenUsageStatsAction.tsx'
-import { registerGitHubUpdateAction } from './GitHubUpdateAction.tsx'
 import { stylesheet } from './TokenUsageStatsAction.module.css'
 import { en, NS, zh, type UsageStatsKey } from './locales.ts'
 
@@ -39,7 +38,6 @@ export function apply(ctx: ClientContext): void {
     return () => style.remove()
   }, 'ui-token-usage-stats: stylesheet')
   ctx.effect(() => ctx.locale.register(NS, { zh, en }), 'ui-token-usage-stats: dictionaries')
-  registerGitHubUpdateAction(ctx)
   ctx.slots.inject(
     'sidebar.footer.action',
     () => ctx.slots.register({
