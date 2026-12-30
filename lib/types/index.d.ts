@@ -30,6 +30,9 @@ export declare class TokenUsageStats extends Service {
     private readonly usageRecords;
     private readonly requestByCall;
     private readonly requestRecords;
+    private readonly timelineDispatches;
+    private readonly timelineCompletions;
+    private readonly timelineCaptures;
     private readonly states;
     private readonly persistedSeq;
     private readonly persistedRevisions;
@@ -39,6 +42,7 @@ export declare class TokenUsageStats extends Service {
     private readonly sessionModels;
     private persistence;
     private auxiliaryFileRevision;
+    private auxiliaryWriteWarning;
     private lastRehydrateTime;
     private rehydrating;
     private firstRehydratePromise;
@@ -80,6 +84,8 @@ export declare class TokenUsageStats extends Service {
     private _rehydrate;
     /** Fold one event into route state and aggregate records. */
     private _foldEvent;
+    /** Match the last dispatched attempt of each saved report to at most one observed completion. */
+    private _missingTimelineRequests;
     /** Load persisted auxiliary LLM calls if the file exists and has changed. */
     private _loadPersistedAuxiliary;
     /** Record one auxiliary LLM call into in-memory analytics idempotently. */
@@ -102,7 +108,7 @@ export declare class TokenUsageStats extends Service {
     private _resolvePricing;
     /** Price a usage record in its model's currency, without an exchange rate or legacy fallback. */
     private _costFor;
-    /** Aggregate a set of usage records and a request count. */
+    /** Aggregate only observed token usage; report requests without usage separately. */
     private _totals;
     /** Group usage and request records by provider/model pair. */
     private _models;

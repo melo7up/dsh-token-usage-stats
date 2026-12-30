@@ -681,9 +681,10 @@ export function renderUsageDashboard(): string {
       <div class="unit" id="unpricedUsage" hidden></div>
     </article>
     <article class="card metric">
-      <div class="label">API 请求次数</div>
+      <div class="label">本地 API 请求次数</div>
       <div class="value" id="requests">--</div>
       <div class="unit">次</div>
+      <div class="unit" id="missingTimelineUsage" hidden></div>
     </article>
     <article class="card metric">
       <div class="label">Tokens</div>
@@ -701,10 +702,11 @@ export function renderUsageDashboard(): string {
     <div class="chart-head">
       <div class="chart-tabs" role="tablist" aria-label="趋势图">
         <button id="tabTokens" class="chart-tab active" type="button" role="tab" aria-selected="true" aria-controls="series">Tokens 趋势</button>
-        <button id="tabCostCNY" class="chart-tab" type="button" role="tab" aria-selected="false" aria-controls="costChartCNY" tabindex="-1">消费金额（CNY）</button>
+        <button id="tabCostCNY" class="chart-tab" type="button" role="tab" aria-selected="false" aria-controls="costChartCNY" tabindex="-1">本地消费金额（CNY）</button>
         <button id="tabCostUSD" class="chart-tab" type="button" role="tab" aria-selected="false" aria-controls="costChartUSD" tabindex="-1">消费金额（USD）</button>
       </div>
     </div>
+    <p class="foot" id="incompleteTrend" hidden>趋势仅展示已记录的用量；缺少用量的时段不按零绘制。</p>
     <div id="series" class="chart-panel" role="tabpanel" aria-labelledby="tabTokens" tabindex="0"></div>
     <div id="costChartCNY" class="chart-panel" role="tabpanel" aria-labelledby="tabCostCNY" tabindex="0" hidden></div>
     <div id="costChartUSD" class="chart-panel" role="tabpanel" aria-labelledby="tabCostUSD" tabindex="0" hidden></div>
@@ -740,7 +742,7 @@ export function renderUsageDashboard(): string {
 
   <section class="card table-card">
     <div class="table-head">
-      <h2 id="sessionTableHeading">消耗 TOP 5 对话</h2>
+      <h2 id="sessionTableHeading">本地消耗 TOP 5 对话</h2>
       <label class="currency-control" for="rankingCurrency">按费用排名 · 币种
         <select id="rankingCurrency">
           <option value="CNY">CNY</option>
@@ -769,7 +771,7 @@ export function renderUsageDashboard(): string {
     </div>
   </section>
 
-  <p class="foot">页面每 10 秒刷新。不同币种不换算、不相加；未配置币种或单价的用量不计入金额。同一费率档内，留空的 Token 单价按 0 计算。「—」表示无已计价金额，不等于 0。</p>
+  <p class="foot">本地统计每 10 秒刷新。官方日账单不分摊到对话或小时。用量缺失的报告不计入本地 Token 或费用。不同币种不换算、不相加；未配置币种或单价的用量不计入金额。同一费率档内，留空的 Token 单价按 0 计算。「—」不等于 0。</p>
 </main>
 
 <div id="pricingModal" class="modal-backdrop" hidden>
@@ -866,13 +868,15 @@ export function renderUsageDashboard(): string {
   function unpricedText(count) {
     return '未计价：' + number(count) + ' 条用量样本'
   }
-  function costCell(totals) {
+  function costCell(totals, officialCny) {
+    var costs = totals ? totals.costByCurrency : {}
     var values = currencies.filter(function (currency) {
-      return totals.costByCurrency[currency] !== undefined
+      return (currency === 'CNY' && officialCny !== undefined) || costs[currency] !== undefined
     }).map(function (currency) {
-      return '<div>' + currency + ' ' + esc(amountText(totals.costByCurrency[currency], 2)) + '</div>'
+      var official = currency === 'CNY' && officialCny !== undefined
+      return '<div>' + currency + ' ' + esc(amountText(official ? officialCny : costs[currency], 2)) + '</div>'
     }).join('')
-    return '<td>' + (values || '—') + (totals.unpricedUsageCount > 0
+    return '<td>' + (values || '—') + (totals && totals.unpricedUsageCount > 0
       ? '<div class="foot">未计价 ' + number(totals.unpricedUsageCount) + ' 条</div>' : '') + '</td>'
   }
   function bucketLabel(startTime, granularity) {
@@ -909,6 +913,10 @@ export function renderUsageDashboard(): string {
       ['输出', totals.outputTokens],
     ]
     var total = rows.reduce(function (sum, row) { return sum + row[1] }, 0)
+    if (total === 0 && totals.missingTimelineUsageCount > 0) {
+      $('breakdown').innerHTML = '<div class="empty">当前范围有报告请求，但没有可展示的 Token 明细。</div>'
+      return
+    }
     var max = Math.max(1, total)
     $('breakdown').innerHTML = rows.map(function (row) {
       var label = row[0]
@@ -951,6 +959,8 @@ export function renderUsageDashboard(): string {
     })
     var barWidth = Math.min(step * 0.72, 48)
     var bars = points.map(function (entry, index) {
+      var totals = entry.point.totals
+      if (totals.totalTokens === 0 && totals.missingTimelineUsageCount > 0) return ''
       var barHeight = height - padY - entry.y
       var x = entry.x - barWidth / 2
       return '<rect class="bar" data-index="' + index + '" x="' + x.toFixed(1) + '" y="' + entry.y.toFixed(1) + '" width="' + barWidth.toFixed(1) + '" height="' + Math.max(0.5, barHeight).toFixed(1) + '" rx="2"></rect>'
@@ -980,7 +990,8 @@ export function renderUsageDashboard(): string {
         return '<div class="tip-row"><span class="dot" style="background:' + tokenColor(row[0]) + '"></span>'
           + esc(row[0]) + '<span class="tip-val">' + number(row[1]) + '</span></div>'
       }).join('')
-      tip.innerHTML = '<div class="tip-head"><span>' + esc(head) + '</span><span>' + number(t.totalTokens) + '</span></div>' + rows
+      tip.innerHTML = '<div class="tip-head"><span>' + esc(head) + '</span><span>' + number(t.totalTokens) + '</span></div>'
+        + rows + (t.missingTimelineUsageCount > 0 ? '<div class="tip-row">另有 ' + number(t.missingTimelineUsageCount) + ' 次报告用量缺失</div>' : '')
       tip.style.opacity = '1'
     }
     Array.prototype.forEach.call(host.querySelectorAll('rect.bar'), function (rect) {
@@ -993,7 +1004,10 @@ export function renderUsageDashboard(): string {
       })
     })
   }
-  function renderModels(snapshot) {
+  function localTokenText(value, totals) {
+    return totals.missingTimelineUsageCount > 0 && value === 0 ? '—' : number(value)
+  }
+  function renderModels(snapshot, officialDay) {
     var select = $('model')
     var current = select.value
     var options = '<option value="">全部</option>'
@@ -1003,23 +1017,37 @@ export function renderUsageDashboard(): string {
     })
     select.innerHTML = options
 
+    // The import is scoped to the Harness account, not the separate DeepSeek API route.
+    var officialCosts = new Map()
+    var entries = snapshot.models.slice()
+    if (officialDay) {
+      // Include search in the sole billed model row without allocating it across models.
+      var searchCost = officialDay.models.length === 1 ? officialDay.search.costCny : 0
+      officialDay.models.forEach(function (entry) {
+        officialCosts.set(entry.model, entry.costCny + searchCost)
+        if (!entries.some(function (row) { return row.provider === 'deepseek-account' && row.model === entry.model })) {
+          entries.push({provider: 'deepseek-account', model: entry.model})
+        }
+      })
+    }
     var host = $('modelRows')
-    if (!snapshot.models || snapshot.models.length === 0) {
+    if (entries.length === 0) {
       host.innerHTML = '<tr><td colspan="9" class="empty">暂无数据</td></tr>'
       return
     }
-    host.innerHTML = snapshot.models.map(function (entry) {
+    host.innerHTML = entries.map(function (entry) {
       var t = entry.totals
+      var officialCny = entry.provider === 'deepseek-account' ? officialCosts.get(entry.model) : undefined
       return '<tr>'
         + '<td title="' + esc(entry.model) + '">' + esc(entry.model) + '</td>'
         + '<td title="' + esc(entry.provider) + '">' + esc(entry.provider) + '</td>'
-        + '<td>' + number(t.requestCount) + '</td>'
-        + '<td>' + number(t.uncachedInputTokens) + '</td>'
-        + '<td>' + number(t.cacheReadTokens) + '</td>'
-        + '<td>' + number(t.cacheWriteTokens) + '</td>'
-        + '<td>' + number(t.outputTokens) + '</td>'
-        + '<td>' + number(t.totalTokens) + '</td>'
-        + costCell(t)
+        + (t ? '<td>' + number(t.requestCount) + '</td>'
+        + '<td>' + localTokenText(t.uncachedInputTokens, t) + '</td>'
+        + '<td>' + localTokenText(t.cacheReadTokens, t) + '</td>'
+        + '<td>' + localTokenText(t.cacheWriteTokens, t) + '</td>'
+        + '<td>' + localTokenText(t.outputTokens, t) + '</td>'
+        + '<td>' + localTokenText(t.totalTokens, t) + '</td>' : '<td>—</td>'.repeat(6))
+        + costCell(t, officialCny)
         + '</tr>'
     }).join('')
   }
@@ -1147,6 +1175,7 @@ export function renderUsageDashboard(): string {
           endTime: times[1],
           totals: {
             requestCount: 0,
+            missingTimelineUsageCount: 0,
             uncachedInputTokens: 0,
             cacheReadTokens: 0,
             cacheWriteTokens: 0,
@@ -1162,6 +1191,7 @@ export function renderUsageDashboard(): string {
       var gt = group.totals
       var pt = p.totals
       gt.requestCount += pt.requestCount || 0
+      gt.missingTimelineUsageCount += pt.missingTimelineUsageCount || 0
       gt.uncachedInputTokens += pt.uncachedInputTokens || 0
       gt.cacheReadTokens += pt.cacheReadTokens || 0
       gt.cacheWriteTokens += pt.cacheWriteTokens || 0
@@ -1199,23 +1229,38 @@ export function renderUsageDashboard(): string {
   }
 
   var sessionRankings
-  function render(snapshot, range, granularity) {
+  function render(snapshot, range, granularity, model) {
+    var day = snapshot.officialUsage
+    var beijingDate = new Date(Date.now() + 8 * 3600000).toISOString().slice(0, 10)
+    var official = day && day.date === beijingDate && range === 'today' && !model
     currencies.forEach(function (currency) {
-      $('cost' + currency).textContent = amountText(snapshot.totals.costByCurrency[currency], 2)
+      var amount = $('cost' + currency)
+      if (currency === 'CNY' && official) {
+        var total = day.models.reduce(function (sum, entry) { return sum + entry.costCny }, day.search.costCny)
+        amount.textContent = amountText(total, 2)
+        amount.title = day.date + ' DeepSeek 官方账单（北京时间，截至导出）'
+      } else {
+        amount.textContent = amountText(snapshot.totals.costByCurrency[currency], 2)
+        amount.title = ''
+      }
     })
     var unpriced = snapshot.totals.unpricedUsageCount
     $('unpricedUsage').textContent = unpricedText(unpriced)
     $('unpricedUsage').hidden = unpriced === 0
     $('requests').textContent = number(snapshot.totals.requestCount)
-    $('totalTokens').textContent = number(snapshot.totals.totalTokens)
-    $('outputTokens').textContent = number(snapshot.totals.outputTokens)
+    var missing = snapshot.totals.missingTimelineUsageCount || 0
+    $('missingTimelineUsage').textContent = '其中 ' + number(missing) + ' 次报告用量缺失'
+    $('missingTimelineUsage').hidden = missing === 0
+    $('incompleteTrend').hidden = missing === 0
+    $('totalTokens').textContent = localTokenText(snapshot.totals.totalTokens, snapshot.totals)
+    $('outputTokens').textContent = localTokenText(snapshot.totals.outputTokens, snapshot.totals)
     renderBreakdown(snapshot.totals)
     var adapted = adaptSeriesForDisplay(snapshot.series, granularity, range)
     renderSeries(adapted.series, adapted.granularity)
     currencies.forEach(function (currency) {
       renderCostChart(adapted.series, adapted.granularity, currency)
     })
-    renderModels(snapshot)
+    renderModels(snapshot, official ? day : undefined)
     sessionRankings = snapshot.topSessionsByCurrency
     renderSelectedRanking()
   }
@@ -1227,7 +1272,7 @@ export function renderUsageDashboard(): string {
   function renderTopSessions(rows, currency) {
     var host = $('topSessions')
     if (rows.length === 0) {
-      host.innerHTML = '<tr><td colspan="9" class="empty">当前范围暂无产生 ' + currency + ' 费用的对话</td></tr>'
+      host.innerHTML = '<tr><td colspan="9" class="empty">当前范围暂无按 ' + currency + ' 计价的本地对话</td></tr>'
       return
     }
     host.innerHTML = rows.map(function (entry) {
@@ -1240,11 +1285,11 @@ export function renderUsageDashboard(): string {
         + '<td title="' + esc(label) + '">' + esc(label) + '</td>'
         + '<td>' + esc(when) + '</td>'
         + '<td>' + number(t.requestCount) + '</td>'
-        + '<td>' + number(t.uncachedInputTokens) + '</td>'
-        + '<td>' + number(t.cacheReadTokens) + '</td>'
-        + '<td>' + number(t.cacheWriteTokens) + '</td>'
-        + '<td>' + number(t.outputTokens) + '</td>'
-        + '<td>' + number(t.totalTokens) + '</td>'
+        + '<td>' + localTokenText(t.uncachedInputTokens, t) + '</td>'
+        + '<td>' + localTokenText(t.cacheReadTokens, t) + '</td>'
+        + '<td>' + localTokenText(t.cacheWriteTokens, t) + '</td>'
+        + '<td>' + localTokenText(t.outputTokens, t) + '</td>'
+        + '<td>' + localTokenText(t.totalTokens, t) + '</td>'
         + costCell(t)
         + '</tr>'
     }).join('')
@@ -1318,7 +1363,7 @@ export function renderUsageDashboard(): string {
       var response = await fetch('/api/token-usage-stats?' + params.toString(), { cache: 'no-store' })
       if (!response.ok) throw new Error('HTTP ' + response.status)
       var snapshot = await response.json()
-      if (id === loadId) render(snapshot, range, granularity)
+      if (id === loadId) render(snapshot, range, granularity, model)
     } catch (error) {
       if (id === loadId) console.error(error)
     }

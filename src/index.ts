@@ -23,6 +23,7 @@ import { renderUsageDashboard } from './dashboard.ts'
 import { parseTokenUsageStatsQuery } from './routes.ts'
 import { acceptsRunningDsh, checkGitHubUpdate } from './github-update.ts'
 import { UPDATE_CHECK_PATH } from './update-channel.ts'
+import { readOfficialUsage } from './official-usage.ts'
 import type {
   BillingCurrency,
   CostByCurrency,
@@ -47,6 +48,7 @@ interface RequestRecord {
   readonly time: number
   readonly provider: string
   readonly model: string
+  readonly missingTimelineUsage?: boolean
 }
 
 /** One provider-reported usage sample retained for one model call. */
@@ -62,7 +64,18 @@ interface AuxiliaryUsageRecord {
   readonly provider: string
   readonly model: string
   readonly purpose: string
+  readonly finishedNormally?: boolean
   readonly usage?: TokenUsage
+}
+
+interface TimelineDispatch {
+  readonly start: number
+  readonly provider: string
+  readonly model: string
+}
+
+interface TimelineCompletion extends TimelineDispatch {
+  readonly end: number
 }
 
 /** Per-session replay cursor and current route facts. */
@@ -186,6 +199,7 @@ function parsePersistedAuxiliaryLine(line: string): AuxiliaryUsageRecord | undef
     provider: obj.provider,
     model: obj.model,
     purpose: obj.purpose,
+    ...(typeof obj.finishedNormally === 'boolean' ? { finishedNormally: obj.finishedNormally } : {}),
     ...(usage !== undefined ? { usage } : {}),
   }
 }
@@ -476,6 +490,9 @@ export class TokenUsageStats extends Service {
   private readonly usageRecords: UsageRecord[] = []
   private readonly requestByCall = new Map<string, number>()
   private readonly requestRecords: RequestRecord[] = []
+  private readonly timelineDispatches = new Map<SessionId, Map<string, TimelineDispatch>>()
+  private readonly timelineCompletions = new Map<SessionId, Map<string, TimelineCompletion>>()
+  private readonly timelineCaptures = new Map<SessionId, Map<string, AuxiliaryUsageRecord>>()
   private readonly states = new WeakMap<Session, SessionState>()
   private readonly persistedSeq = new Map<SessionId, number>()
   private readonly persistedRevisions = new Map<SessionId, string>()
@@ -485,6 +502,7 @@ export class TokenUsageStats extends Service {
   private readonly sessionModels = new Map<SessionId, { provider?: string | undefined; model?: string | undefined }>()
   private persistence: SessionPersistence | undefined
   private auxiliaryFileRevision: string | undefined
+  private auxiliaryWriteWarning = false
   private lastRehydrateTime = 0
   private rehydrating: Promise<void> | undefined
   private firstRehydratePromise: Promise<void> | undefined
@@ -734,9 +752,14 @@ export class TokenUsageStats extends Service {
 
     const usageRecords = this.usageRecords.filter(record => inRange(record.time) && matches(record.model))
     const requestRecords = this.requestRecords.filter(record => inRange(record.time) && matches(record.model))
+    for (const missing of this._missingTimelineRequests()) {
+      if (inRange(missing.time) && matches(missing.model)) requestRecords.push(missing)
+    }
+    const officialUsage = readOfficialUsage(path.join(os.homedir(), '.dsh', 'token-usage-official.json'))
 
     return deepFreeze({
-      totals: this._totals(usageRecords, requestRecords.length),
+      ...(officialUsage === undefined ? {} : { officialUsage }),
+      totals: this._totals(usageRecords, requestRecords),
       models: this._models(usageRecords, requestRecords),
       series: this._series(usageRecords, requestRecords, from, to, granularity),
       topSessionsByCurrency: this._topSessions(usageRecords, requestRecords),
@@ -999,7 +1022,7 @@ export class TokenUsageStats extends Service {
         this.titles.set(session, event.data.title)
         break
       default: {
-        // The optional compaction plugin augments SessionEvent in the Host.
+        // Optional Host plugins augment SessionEvent.
         const rawEvent = event as unknown as {
           type: string
           data?: {
@@ -1010,9 +1033,40 @@ export class TokenUsageStats extends Service {
             provider?: string
             model?: string
             usage?: TokenUsage
+            sessionId?: unknown
+            id?: unknown
+            request?: { provider?: unknown; model?: unknown; purpose?: unknown }
+            report?: { id?: unknown; source?: unknown }
           }
         }
-        if (rawEvent.type === 'assistant/chunk' && rawEvent.data?.chunk?.type === 'usage' && rawEvent.data.chunk.usage) {
+        if (rawEvent.type === 'plugin:timeline/request') {
+          const data = rawEvent.data
+          // A fork inherits the original session's Timeline events, not its calls.
+          if (data?.sessionId !== undefined && data.sessionId !== session) break
+          if (typeof data?.id !== 'string' || data.request?.purpose !== 'timeline-report'
+            || typeof data.request.provider !== 'string' || !data.request.provider
+            || typeof data.request.model !== 'string' || !data.request.model) break
+          let dispatches = this.timelineDispatches.get(session)
+          if (dispatches === undefined) {
+            dispatches = new Map()
+            this.timelineDispatches.set(session, dispatches)
+          }
+          dispatches.set(data.id, { provider: data.request.provider, model: data.request.model, start: event.time })
+        } else if (rawEvent.type === 'plugin:timeline/report') {
+          if (rawEvent.data?.sessionId !== undefined && rawEvent.data.sessionId !== session) break
+          const report = rawEvent.data?.report
+          if (report?.source !== 'model' || typeof report.id !== 'string') break
+          const dispatches = this.timelineDispatches.get(session)
+          const dispatch = dispatches?.get(report.id)
+          if (dispatch === undefined || dispatch.start > event.time) break
+          dispatches?.delete(report.id)
+          let completions = this.timelineCompletions.get(session)
+          if (completions === undefined) {
+            completions = new Map()
+            this.timelineCompletions.set(session, completions)
+          }
+          completions.set(report.id, { ...dispatch, end: event.time })
+        } else if (rawEvent.type === 'assistant/chunk' && rawEvent.data?.chunk?.type === 'usage' && rawEvent.data.chunk.usage) {
           const callId = `${rawEvent.data.turn ?? 0}:${rawEvent.data.step ?? 0}`
           this._recordUsage(session, state, event.time, callId, rawEvent.data.chunk.usage)
         } else if (rawEvent.type === 'compaction/summary' && rawEvent.data?.llmStreamCall === true) {
@@ -1024,6 +1078,25 @@ export class TokenUsageStats extends Service {
           if (usage !== undefined) this._recordUsage(session, route, event.time, callId, usage)
         }
         break
+      }
+    }
+  }
+
+  /** Match the last dispatched attempt of each saved report to at most one observed completion. */
+  private *_missingTimelineRequests(): Iterable<RequestRecord> {
+    for (const [sessionId, reports] of this.timelineCompletions) {
+      const captured = [...(this.timelineCaptures.get(sessionId)?.values() ?? [])].sort((a, b) => b.time - a.time)
+      const used = new Set<string>()
+      for (const report of reports.values()) {
+        // The host saves the report only after consuming the stream. Reconcile
+        // against this request window, not the current conversation's route.
+        const match = captured.find(record =>
+          record.time >= report.start && record.time <= report.end
+          && record.provider === report.provider && record.model === report.model
+          && record.finishedNormally !== false && !used.has(record.id),
+        )
+        if (match !== undefined) used.add(match.id)
+        else yield { sessionId, time: report.end, provider: report.provider, model: report.model, missingTimelineUsage: true }
       }
     }
   }
@@ -1053,8 +1126,18 @@ export class TokenUsageStats extends Service {
   private _ingestAuxiliaryRecord(record: AuxiliaryUsageRecord): void {
     const callId = `aux:${record.id}`
     const route = { provider: record.provider, model: record.model }
-    this._recordRequest(record.sessionId, route, record.time, callId)
-    if (record.usage !== undefined) {
+    const timeline = record.purpose === 'timeline-report'
+    if (timeline) {
+      let captures = this.timelineCaptures.get(record.sessionId)
+      if (captures === undefined) {
+        captures = new Map()
+        this.timelineCaptures.set(record.sessionId, captures)
+      }
+      captures.set(record.id, record)
+    }
+    const missingTimelineUsage = timeline && (record.usage === undefined || !hasPositiveTokens(record.usage))
+    this._recordRequest(record.sessionId, route, record.time, callId, missingTimelineUsage)
+    if (record.usage !== undefined && !missingTimelineUsage) {
       this._recordUsage(record.sessionId, route, record.time, callId, record.usage)
     }
   }
@@ -1070,7 +1153,8 @@ export class TokenUsageStats extends Service {
     try {
       for await (const chunk of stream) {
         if (chunk.type === 'usage') {
-          lastUsage = chunk.usage
+          const sample = sanitizeUsage(chunk.usage)
+          if (sample !== undefined && (lastUsage === undefined || hasPositiveTokens(sample))) lastUsage = sample
         } else if (chunk.type === 'finish' && chunk.reason.kind !== 'error' && chunk.reason.kind !== 'aborted') {
           finishedNormally = true
         }
@@ -1078,9 +1162,7 @@ export class TokenUsageStats extends Service {
       }
     } finally {
       try {
-        const sanitized = lastUsage !== undefined ? sanitizeUsage(lastUsage) : undefined
-        const hasUsage = sanitized !== undefined && hasPositiveTokens(sanitized)
-        if (finishedNormally || hasUsage) {
+        if (finishedNormally || (lastUsage !== undefined && hasPositiveTokens(lastUsage))) {
           const time = Date.now()
           const record: AuxiliaryUsageRecord = {
             id: `${time}-${randomUUID()}`,
@@ -1089,7 +1171,8 @@ export class TokenUsageStats extends Service {
             provider: options.provider,
             model: options.model,
             purpose,
-            ...(sanitized !== undefined ? { usage: sanitized } : {}),
+            ...(purpose === 'timeline-report' ? { finishedNormally } : {}),
+            ...(lastUsage !== undefined ? { usage: lastUsage } : {}),
           }
           this._ingestAuxiliaryRecord(record)
           try {
@@ -1098,7 +1181,10 @@ export class TokenUsageStats extends Service {
             const st = statSync(getAuxiliaryStoragePath())
             this.auxiliaryFileRevision = `${Math.floor(st.mtimeMs)}-${st.size}`
           } catch {
-            // Persistence failure must never disrupt or throw into an LLM stream.
+            if (!this.auxiliaryWriteWarning) {
+              this.auxiliaryWriteWarning = true
+              this.ctx.logger.warn('token usage stats: auxiliary usage could not be saved; it may be missing after restart')
+            }
           }
         }
       } catch {
@@ -1138,6 +1224,7 @@ export class TokenUsageStats extends Service {
     route: Pick<SessionState, 'provider' | 'model'>,
     time: number,
     callId: string,
+    missingTimelineUsage = false,
   ): void {
     const key = `${sessionId}:${callId}`
     const record: RequestRecord = {
@@ -1145,6 +1232,7 @@ export class TokenUsageStats extends Service {
       time,
       provider: route.provider ?? 'unknown',
       model: route.model ?? 'unknown',
+      ...(missingTimelineUsage ? { missingTimelineUsage } : {}),
     }
     const existingIndex = this.requestByCall.get(key)
     if (existingIndex !== undefined) {
@@ -1209,11 +1297,12 @@ export class TokenUsageStats extends Service {
     return { currency: price.currency, cost }
   }
 
-  /** Aggregate a set of usage records and a request count. */
-  private _totals(usageRecords: readonly UsageRecord[], requestCount: number): UsageTotals {
+  /** Aggregate only observed token usage; report requests without usage separately. */
+  private _totals(usageRecords: readonly UsageRecord[], requests: readonly RequestRecord[]): UsageTotals {
     const costByCurrency: CostByCurrency = {}
     const totals: Mutable<UsageTotals> = {
-      requestCount,
+      requestCount: requests.length,
+      missingTimelineUsageCount: requests.reduce((count, record) => count + (record.missingTimelineUsage ? 1 : 0), 0),
       uncachedInputTokens: 0,
       cacheReadTokens: 0,
       cacheWriteTokens: 0,
@@ -1250,23 +1339,23 @@ export class TokenUsageStats extends Service {
     const grouped = new Map<string, {
       provider: string
       model: string
-      requestCount: number
+      requests: RequestRecord[]
       usageRecords: UsageRecord[]
     }>()
     for (const record of requestRecords) {
       const key = `${record.provider}\u0000${record.model}`
       let group = grouped.get(key)
       if (group === undefined) {
-        group = { provider: record.provider, model: record.model, requestCount: 0, usageRecords: [] }
+        group = { provider: record.provider, model: record.model, requests: [], usageRecords: [] }
         grouped.set(key, group)
       }
-      group.requestCount += 1
+      group.requests.push(record)
     }
     for (const record of usageRecords) {
       const key = `${record.provider}\u0000${record.model}`
       let group = grouped.get(key)
       if (group === undefined) {
-        group = { provider: record.provider, model: record.model, requestCount: 0, usageRecords: [] }
+        group = { provider: record.provider, model: record.model, requests: [], usageRecords: [] }
         grouped.set(key, group)
       }
       group.usageRecords.push(record)
@@ -1274,7 +1363,7 @@ export class TokenUsageStats extends Service {
     return [...grouped.values()].map(group => ({
       provider: group.provider,
       model: group.model,
-      totals: this._totals(group.usageRecords, group.requestCount),
+      totals: this._totals(group.usageRecords, group.requests),
     }))
   }
 
@@ -1307,7 +1396,7 @@ export class TokenUsageStats extends Service {
     const buckets = Array.from({ length: bucketCount }, (_, index) => ({
       startTime: firstStart + index * bucketSize,
       usageRecords: [] as UsageRecord[],
-      requestCount: 0,
+      requests: [] as RequestRecord[],
     }))
 
     for (const record of usageRecords) {
@@ -1318,7 +1407,7 @@ export class TokenUsageStats extends Service {
       const index = Math.min(buckets.length - 1, Math.max(0, Math.floor((record.time - firstStart) / bucketSize)))
       const bucket = buckets[index]
       if (bucket !== undefined) {
-        bucket.requestCount += 1
+        bucket.requests.push(record)
       }
     }
 
@@ -1334,7 +1423,7 @@ export class TokenUsageStats extends Service {
       return {
         startTime: bucket.startTime,
         endTime: bucket.startTime + bucketSize,
-        totals: this._totals(bucket.usageRecords, bucket.requestCount),
+        totals: this._totals(bucket.usageRecords, bucket.requests),
         models: [...byModel.values()],
       }
     })
@@ -1345,11 +1434,11 @@ export class TokenUsageStats extends Service {
     usageRecords: readonly UsageRecord[],
     requestRecords: readonly RequestRecord[],
   ): Record<BillingCurrency, SessionUsage[]> {
-    const bySession = new Map<SessionId, { usage: UsageRecord[]; requests: number; last: number }>()
+    const bySession = new Map<SessionId, { usage: UsageRecord[]; requests: RequestRecord[]; last: number }>()
     for (const record of usageRecords) {
       let entry = bySession.get(record.sessionId)
       if (entry === undefined) {
-        entry = { usage: [], requests: 0, last: 0 }
+        entry = { usage: [], requests: [], last: 0 }
         bySession.set(record.sessionId, entry)
       }
       entry.usage.push(record)
@@ -1358,7 +1447,7 @@ export class TokenUsageStats extends Service {
     for (const record of requestRecords) {
       const entry = bySession.get(record.sessionId)
       if (entry !== undefined) {
-        entry.requests += 1
+        entry.requests.push(record)
         if (record.time > entry.last) entry.last = record.time
       }
     }

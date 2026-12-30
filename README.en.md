@@ -11,7 +11,7 @@ This independent version, maintained by [melo7up](https://github.com/melo7up), i
 ## Changes from upstream v0.3.15
 
 - **Context-compaction calls are counted**: when DSH compacts a long conversation it makes one extra model call to write the summary. That usage is stored in `compaction/summary` events and upstream ignored it. Requests, tokens, and cost now include those calls.
-- **Auxiliary LLM calls & billed attempts**: intercepts and persists auxiliary calls (such as `session-title` and `timeline-report`) via the `llm/stream` waterfall to `~/.dsh/token-usage-auxiliary.jsonl`, and folds billed `assistant/attempt` events so no usage is missed.
+- **Auxiliary LLM calls and billed attempts**: persists observed auxiliary usage and counts attempts that report usage. Saved Timeline reports without a usage sample count as requests and are explicitly marked as missing usage; the plugin does not invent tokens or cost.
 - **Cache-write token visibility**: surfaces `cacheWriteTokens` across the Token Breakdown bars, Tokens trend tooltip, and both the per-model and top-sessions tables.
 - **DSH 0.3.x, 0.4.x, and React 19 support**: the browser bundle no longer inlines the React 18 JSX runtime; it uses the React 19 provided by the host.
 - **Per-model billing currency**: each model is priced in CNY or USD, and the overview, charts, and top sessions are totaled per currency without conversion (see Config).
@@ -32,7 +32,7 @@ Click **价格配置** (Pricing settings) at the top right. Each model can use i
 
 ![Current pricing settings showing peak hours, per-model currencies, and fixed and peak/off-peak rates](docs/images/current-pricing.webp)
 
-> Token usage and request counts come from local DSH sessions. Costs are estimates based on configured rates, not provider invoices.
+> Local usage and request counts come from DSH; local costs are estimates based on configured rates. For Today / All models, the CNY value uses the matching official invoice total when available, without adding the local estimate.
 
 ## Install
 
@@ -62,6 +62,16 @@ Add the generated `.tgz` file from the DSH plugin manager. If a plugin of the sa
 - **View trends and rankings:** Switch directly between the tokens, CNY spending, and USD spending tabs. The currency selector in the top-five table changes the ranking without switching the trend tab. Spending in different currencies is shown separately, never converted or added together.
 
 The plugin also provides the dashboard at `/token-usage-stats`, a JSON endpoint at `/api/token-usage-stats`, and the DSH service `ctx.tokenUsageStats`.
+
+### Reconcile one day with the DeepSeek invoice
+
+Export usage for **Harness (App-managed)** from the DeepSeek usage page and save the original ZIP as `usage_data.zip` in Downloads. From the repository directory, run the command below with the desired date in Beijing time (example: December 30, 2026):
+
+```sh
+python3 tools/import-deepseek-usage.py "$HOME/Downloads/usage_data.zip" --date 2026-12-30 --output "$HOME/.dsh/token-usage-official.json"
+```
+
+For Today / All models, the first cost card displays the matching Beijing day's total model and search charges in its CNY row. If the invoice lists just one model, its table row displays the same total; otherwise search charges remain in the overview total only. Other filters, trends, and per-session amounts still use local estimates. Each import replaces the previous one-day snapshot. Re-export and re-import to update the same day. Daily invoice totals cannot recover missing per-request usage.
 
 ## Config
 

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdir, mkdtemp, readFile, realpath, rm } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
@@ -36,6 +36,102 @@ function createMockContext({ sessions = [] } = {}) {
   }
   return { ctx, listeners, routes }
 }
+
+test('history counts a saved model report without claiming missing tokens or cost', async (t) => {
+  const home = await mkdtemp(path.join(await realpath(os.tmpdir()), 'token-usage-timeline-'))
+  t.after(() => rm(home, { recursive: true, force: true }))
+  t.mock.method(os, 'homedir', () => home)
+  const sessionId = 'session-timeline'
+  const folder = path.join(home, '.dsh', 'sessions', 'workspace', sessionId)
+  await mkdir(folder, { recursive: true })
+  const time = Date.parse('2026-12-14T09:00:00+08:00')
+  const reportId = 'report-1'
+  const request = { provider: 'deepseek-account', model: 'deepseek-flash', purpose: 'timeline-report' }
+  await writeFile(path.join(folder, 'session.v4.jsonl'), [
+    { type: 'session', id: sessionId },
+    { type: 'plugin:timeline/request', seq: 1, time, data: { id: reportId, request } },
+    { type: 'plugin:timeline/report', seq: 2, time: time + 1000, data: { report: { id: reportId, source: 'model' } } },
+  ].map(event => JSON.stringify(event)).join('\n'))
+
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const { ctx, routes } = createMockContext()
+    new TokenUsageStats(ctx)
+    const snapshot = await readSnapshot(routes, '?model=deepseek-flash')
+    assert.equal(snapshot.totals.requestCount, 1)
+    assert.equal(snapshot.totals.missingTimelineUsageCount, 1)
+    assert.equal(snapshot.totals.totalTokens, 0)
+    assert.deepEqual(snapshot.totals.costByCurrency, {})
+    assert.deepEqual(snapshot.models.map(model => model.provider), ['deepseek-account'])
+    assert.equal(snapshot.models[0].totals.missingTimelineUsageCount, 1)
+  }
+})
+
+test('history pairs saved reports with the last matching dispatch without counting uncompleted requests', async (t) => {
+  const home = await mkdtemp(path.join(await realpath(os.tmpdir()), 'token-usage-timeline-match-'))
+  t.after(() => rm(home, { recursive: true, force: true }))
+  t.mock.method(os, 'homedir', () => home)
+  const time = Date.parse('2026-12-14T09:00:00+08:00')
+  const sessionId = 'session-timeline-match'
+  const provider = 'deepseek-account'
+  const model = 'deepseek-flash'
+  const purpose = 'timeline-report'
+  const events = []
+  const add = (type, delta, data) => { events.push({ type, seq: events.length + 1, time: time + delta, data }) }
+  const dispatch = (id, delta, owner = sessionId) => add('plugin:timeline/request', delta, { sessionId: owner, id, request: { provider, model, purpose } })
+  const save = (id, delta, source = 'model', owner = sessionId) => add('plugin:timeline/report', delta, { sessionId: owner, report: { id, source } })
+  dispatch('r1', 0)  // billed attempt, not the one that produced the saved report
+  dispatch('r1', 50)
+  save('r1', 65)
+  dispatch('r2', 70)
+  dispatch('r3', 80)
+  save('r3', 85, 'no-activity')
+  dispatch('r4', 90)
+  save('r4', 95)
+  dispatch('inherited', 96, 'original-session')
+  save('inherited', 100, 'model', 'original-session')
+  const ledger = [
+    { id: 'first', time: time + 20, sessionId, provider, model, purpose, finishedNormally: false, usage: { inputTokens: 100, outputTokens: 10 } },
+    { id: 'legacy', time: time + 60, sessionId, provider, model, purpose, usage: { inputTokens: 200, outputTokens: 20 } },
+    { id: 'no-usage', time: time + 93, sessionId, provider, model, purpose, finishedNormally: true },
+  ]
+  await mkdir(path.join(home, '.dsh'), { recursive: true })
+  await writeFile(path.join(home, '.dsh', 'token-usage-auxiliary.jsonl'), [...ledger, ledger[1]].map(row => JSON.stringify(row)).join('\n'))
+  const { ctx, routes } = createMockContext({ sessions: [{ id: sessionId, events }] })
+  new TokenUsageStats(ctx)
+  const snapshot = await readSnapshot(routes, '?model=deepseek-flash')
+  assert.equal(snapshot.totals.requestCount, 3)
+  assert.equal(snapshot.totals.missingTimelineUsageCount, 1)
+  assert.equal(snapshot.totals.totalTokens, 330)
+})
+
+async function readSnapshot(routes, query) {
+  let body = ''
+  await routes.get('/api/token-usage-stats')({ method: 'GET', url: '/api/token-usage-stats' + query }, {
+    writeHead(status) { assert.equal(status, 200) },
+    end(value) { body = value },
+  })
+  return JSON.parse(body)
+}
+
+test('official daily overview is returned separately from local filtered session usage', async (t) => {
+  const home = await mkdtemp(path.join(await realpath(os.tmpdir()), 'token-usage-official-overview-'))
+  t.after(() => rm(home, { recursive: true, force: true }))
+  t.mock.method(os, 'homedir', () => home)
+  const official = {
+    date: '2026-12-14',
+    models: [{ model: 'deepseek-flash', requests: 8, tokens: 500_000, costCny: 1.25 }],
+    search: { calls: 10, costCny: 0.05 },
+  }
+  await mkdir(path.join(home, '.dsh'))
+  await writeFile(path.join(home, '.dsh', 'token-usage-official.json'), JSON.stringify(official))
+  const { ctx, routes } = createMockContext()
+  new TokenUsageStats(ctx)
+  const snapshot = await readSnapshot(routes, '?model=deepseek-flash')
+  assert.deepEqual(snapshot.officialUsage, official)
+  assert.equal(snapshot.totals.requestCount, 0)
+  assert.deepEqual(snapshot.totals.costByCurrency, {})
+  assert.deepEqual(snapshot.topSessionsByCurrency.CNY, [])
+})
 
 test('assistant/attempt folds positive billed usage while ignoring 0-token transport errors', async (t) => {
   const parent = await realpath(os.tmpdir())
@@ -156,6 +252,16 @@ test('llm/stream intercepts auxiliary calls, persists idempotently, and never br
     ],
   )
 
+  // An empty trailing sample must not erase usage already reported by the provider.
+  await runStream(
+    { provider: 'openai', model: 'gpt-6.2-sol', purpose: 'timeline-report', sessionId: 'sess-1', messages: [] },
+    [
+      { type: 'usage', usage: { inputTokens: 13, outputTokens: 7, totalTokens: 20 } },
+      { type: 'usage', usage: { inputTokens: 0, outputTokens: 0, totalTokens: 0 } },
+      { type: 'finish', reason: { kind: 'error', failure: { message: 'interrupted', code: 'TRANSPORT' } } },
+    ],
+  )
+
   // 4. purpose === undefined and purpose === 'compaction' pass through untouched
   await runStream(
     { provider: 'openai', model: 'gpt-6.2-sol', sessionId: 'sess-1', messages: [] },
@@ -173,25 +279,25 @@ test('llm/stream intercepts auxiliary calls, persists idempotently, and never br
   )
 
   const snap1 = stats.snapshot()
-  assert.equal(snap1.totals.requestCount, 2)
-  assert.equal(snap1.totals.uncachedInputTokens, 320)
+  assert.equal(snap1.totals.requestCount, 3)
+  assert.equal(snap1.totals.uncachedInputTokens, 333)
   assert.equal(snap1.totals.cacheReadTokens, 1000)
   assert.equal(snap1.totals.cacheWriteTokens, 300)
-  assert.equal(snap1.totals.outputTokens, 65)
-  assert.equal(snap1.totals.totalTokens, 1685)
+  assert.equal(snap1.totals.outputTokens, 72)
+  assert.equal(snap1.totals.totalTokens, 1705)
 
   const auxFile = path.join(home, '.dsh', 'token-usage-auxiliary.jsonl')
   const lines = (await readFile(auxFile, 'utf8')).trim().split('\n')
-  assert.equal(lines.length, 2)
+  assert.equal(lines.length, 3)
 
   // 5. Remounting loads persisted records and _rehydrate does not double-count
   const { ctx: ctx2 } = createMockContext()
   const stats2 = new TokenUsageStats(ctx2)
-  assert.equal(stats2.snapshot().totals.requestCount, 2)
-  assert.equal(stats2.snapshot().totals.totalTokens, 1685)
+  assert.equal(stats2.snapshot().totals.requestCount, 3)
+  assert.equal(stats2.snapshot().totals.totalTokens, 1705)
   await stats2._rehydrate()
-  assert.equal(stats2.snapshot().totals.requestCount, 2)
-  assert.equal(stats2.snapshot().totals.totalTokens, 1685)
+  assert.equal(stats2.snapshot().totals.requestCount, 3)
+  assert.equal(stats2.snapshot().totals.totalTokens, 1705)
 
   // 6. Write failure (target path is a directory) never breaks stream passthrough
   const badHome = await mkdtemp(path.join(parent, 'token-usage-aux-bad-'))
@@ -235,6 +341,14 @@ test('dashboard renders cacheWriteTokens in breakdown, tooltip, and both 9-colum
   assert.equal((html.match(/<th scope="col">缓存写入<\/th>/g) ?? []).length, 2)
   assert.equal((html.match(/colspan="9"/g) ?? []).length, 2)
   assert.equal(html.includes('colspan="8"'), false)
+  const costCard = html.match(/<section class="cards">\s*<article[^>]+>([\s\S]*?)<\/article>/)?.[1]
+  assert.ok(costCard, 'dashboard starts with the KPI grid and its cost card')
+  assert.equal((costCard.match(/class="cost-line"/g) ?? []).length, 2)
+  assert.match(costCard, /已计价金额[\s\S]*id="costCNY"[\s\S]*id="costUSD"/)
+  assert.doesNotMatch(html, /id="officialUsage"|账单明细/)
+  assert.doesNotMatch(html, /officialSearchCost|工具搜索另计|官方模型费|<sup>\*<\/sup>/)
+  assert.match(html, /本地消耗 TOP 5 对话/)
+  assert.match(html, /本地消费金额（CNY）/)
 
   const scriptMatch = html.match(/<script>([\s\S]*)<\/script>/)
   assert.ok(scriptMatch, 'dashboard must contain inline script')
@@ -263,14 +377,20 @@ test('dashboard renders cacheWriteTokens in breakdown, tooltip, and both 9-colum
   }
 
   const snapshot = {
+    officialUsage: {
+      date: new Date(Date.now() + 8 * 3600000).toISOString().slice(0, 10),
+      models: [{ model: 'deepseek-flash', requests: 8, tokens: 500_000, costCny: 1.25 }],
+      search: { calls: 10, costCny: 0.05 },
+    },
     totals: {
       requestCount: 352,
+      missingTimelineUsageCount: 5,
       uncachedInputTokens: 1056,
       cacheReadTokens: 33_096_568,
       cacheWriteTokens: 2_648_091,
       outputTokens: 136_965,
       totalTokens: 35_882_680,
-      costByCurrency: { USD: 11.3016 },
+      costByCurrency: { CNY: 0.50, USD: 11.3016 },
       unpricedUsageCount: 0,
     },
     models: [
@@ -285,6 +405,21 @@ test('dashboard renders cacheWriteTokens in breakdown, tooltip, and both 9-colum
           outputTokens: 136_965,
           totalTokens: 35_882_680,
           costByCurrency: { USD: 11.3016 },
+          unpricedUsageCount: 0,
+        },
+      },
+      {
+        provider: 'deepseek-account',
+        model: 'deepseek-flash',
+        totals: {
+          requestCount: 7,
+          missingTimelineUsageCount: 5,
+          uncachedInputTokens: 200_000,
+          cacheReadTokens: 100_000,
+          cacheWriteTokens: 0,
+          outputTokens: 2_000,
+          totalTokens: 302_000,
+          costByCurrency: { CNY: 0.50 },
           unpricedUsageCount: 0,
         },
       },
@@ -310,17 +445,18 @@ test('dashboard renders cacheWriteTokens in breakdown, tooltip, and both 9-colum
       CNY: [],
       USD: [
         {
-          id: 'session-cdf056b5-3a5c-4a7c-bc3e-14028c45f895',
-          title: '用量统计插件',
+          id: 'session-fixture-ranking',
+          title: '统计测试会话',
           lastTime: Date.UTC(2026, 11, 14, 2, 11),
           totals: {
             requestCount: 104,
+            missingTimelineUsageCount: 3,
             uncachedInputTokens: 312,
             cacheReadTokens: 12_410_056,
             cacheWriteTokens: 2_648_091,
             outputTokens: 50_526,
             totalTokens: 15_108_985,
-            costByCurrency: { USD: 4.57 },
+            costByCurrency: { CNY: 0.20, USD: 4.57 },
             unpricedUsageCount: 0,
           },
         },
@@ -329,6 +465,7 @@ test('dashboard renders cacheWriteTokens in breakdown, tooltip, and both 9-colum
   }
 
   let fetchDone
+  let refresh
   const fetchPromise = new Promise(resolve => { fetchDone = resolve })
   const doc = {
     body: { classList: { add() {} } },
@@ -358,7 +495,7 @@ test('dashboard renders cacheWriteTokens in breakdown, tooltip, and both 9-colum
     Object,
     Map,
     console,
-    setInterval() { return 1 },
+    setInterval(fn) { refresh = fn; return 1 },
     setTimeout,
     clearTimeout,
     fetch: async () => {
@@ -370,6 +507,13 @@ test('dashboard renders cacheWriteTokens in breakdown, tooltip, and both 9-colum
   await fetchPromise
   await new Promise(r => setTimeout(r, 10))
 
+  assert.equal(elements.get('costCNY').textContent, '1.30')
+  assert.match(elements.get('costCNY').title, /DeepSeek 官方账单/)
+  assert.equal(elements.get('costUSD').textContent, '11.30')
+  assert.equal(elements.get('requests').textContent, '352')
+  assert.equal(elements.get('missingTimelineUsage').textContent, '其中 5 次报告用量缺失')
+  assert.equal(elements.get('missingTimelineUsage').hidden, false)
+
   const breakdownHtml = elements.get('breakdown').innerHTML
   assert.match(breakdownHtml, /输入（缓存写入）/)
   assert.match(breakdownHtml, /2,648,091/)
@@ -379,9 +523,35 @@ test('dashboard renders cacheWriteTokens in breakdown, tooltip, and both 9-colum
 
   const modelRowsHtml = elements.get('modelRows').innerHTML
   assert.match(modelRowsHtml, /2,648,091/)
-  assert.equal((modelRowsHtml.match(/<td/g) ?? []).length, 9)
+  assert.equal((modelRowsHtml.match(/<td/g) ?? []).length, 18)
+  assert.match(modelRowsHtml, /<td>7<\/td>/)
+  assert.match(modelRowsHtml, /302,000<\/td><td><div>CNY 1\.30<\/div><\/td>/)
+  assert.doesNotMatch(modelRowsHtml, /CNY (0\.50|1\.25)|<sup>|官方模型费/)
 
   const topSessionsHtml = elements.get('topSessions').innerHTML
   assert.match(topSessionsHtml, /2,648,091/)
   assert.equal((topSessionsHtml.match(/<td/g) ?? []).length, 9)
+  assert.match(topSessionsHtml, /CNY 0\.20/)
+  assert.match(topSessionsHtml, /<td>104<\/td>/)
+  assert.doesNotMatch(topSessionsHtml, /CNY 1\.(25|30)|<sup>/)
+
+  elements.get('range').value = '3d'
+  await refresh()
+  assert.equal(elements.get('costCNY').textContent, '0.50')
+  assert.equal(elements.get('costCNY').title, '')
+  assert.match(elements.get('modelRows').innerHTML, /CNY 0\.50/)
+  elements.get('range').value = 'today'
+  snapshot.officialUsage.date = '2026-01-01'
+  await refresh()
+  assert.equal(elements.get('costCNY').textContent, '0.50')
+  assert.equal(elements.get('costUSD').textContent, '11.30')
+  snapshot.officialUsage.date = new Date(Date.now() + 8 * 3600000).toISOString().slice(0, 10)
+  snapshot.models.pop()
+  await refresh()
+  assert.match(elements.get('modelRows').innerHTML, /deepseek-account<\/td>(<td>—<\/td>){6}<td><div>CNY 1\.30/)
+  snapshot.officialUsage.models.push({ model: 'deepseek-pro', requests: 1, tokens: 100, costCny: 1 })
+  await refresh()
+  assert.equal(elements.get('costCNY').textContent, '2.30')
+  assert.match(elements.get('modelRows').innerHTML, /CNY 1\.25/)
+  assert.match(elements.get('modelRows').innerHTML, /CNY 1\.00/)
 })

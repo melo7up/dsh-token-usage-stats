@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { mkdtempSync, rmSync } from 'node:fs'
 import { mkdtemp, mkdir, readFile, realpath, rm, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
@@ -8,25 +9,32 @@ import { TokenUsageStats } from '../lib/index.js'
 const mondayPeak = Date.UTC(2026, 11, 14, 2) // Monday 10:00 in Beijing
 const input = { inputTokens: 1_000_000, outputTokens: 0 }
 
-function snapshotWith(pricing, rows) {
-  const records = rows.map(([sessionId, model, time = mondayPeak, usage = input]) => ({
-    sessionId, model, time, usage, provider: 'fixture',
-  }))
-  const stats = Object.assign(Object.create(TokenUsageStats.prototype), {
-    config: {
-      currency: 'USD', // Legacy display label must never price a model.
-      peakSchedule: { weekendOffpeak: true, intervals: [{ startMinutes: 9 * 60, endMinutes: 12 * 60 }] },
-      pricing,
-    },
-    usageRecords: records,
-    requestRecords: records,
-    titles: new Map(),
+function snapshotWith(t, pricing, rows) {
+  const home = mkdtempSync(path.join(os.tmpdir(), 'token-usage-currency-'))
+  t.after(() => rmSync(home, { recursive: true, force: true }))
+  t.mock.method(os, 'homedir', () => home)
+  const sessions = new Map()
+  for (const [id, model, time = mondayPeak, usage = input] of rows) {
+    if (!sessions.has(id)) sessions.set(id, { id, events: [] })
+    const events = sessions.get(id).events
+    events.push({ type: 'request/context', time, data: { provider: 'fixture', model } })
+    events.push({ type: 'assistant/message', time, data: { turn: 1, step: events.length, usage } })
+  }
+  const stats = new TokenUsageStats({
+    reflect: { provide() {} },
+    sessions: { list: () => [...sessions.values()], get: id => sessions.get(id) },
+    inject() {},
+    on() {},
+  }, {
+    currency: 'USD', // Legacy display label must never price a model.
+    peakSchedule: { weekendOffpeak: true, intervals: [{ start: '09:00', end: '12:00' }] },
+    pricing,
   })
   return stats.snapshot({ granularity: 'day' })
 }
 
-test('overview, model table, timeline and session ranks never add or compare different currencies', () => {
-  const snapshot = snapshotWith({
+test('overview, model table, timeline and session ranks never add or compare different currencies', t => {
+  const snapshot = snapshotWith(t, {
     'deepseek-flash': { currency: 'CNY', uncachedInputPerMillion: 80 },
     'gpt-6.2-sol': { currency: 'USD', uncachedInputPerMillion: 12 },
   }, [
@@ -52,8 +60,8 @@ test('overview, model table, timeline and session ranks never add or compare dif
   assert.deepEqual(snapshot.topSessionsByCurrency.USD[0].totals.costByCurrency, { CNY: 16, USD: 12 })
 })
 
-test('pending and missing pricing retain tokens but never fall back to the old global currency', () => {
-  const snapshot = snapshotWith({
+test('pending and missing pricing retain tokens but never fall back to the old global currency', t => {
+  const snapshot = snapshotWith(t, {
     'MiniMax-M4': { uncachedInputPerMillion: 5 },
     'deepseek-flash': { currency: 'CNY' },
     'gpt-6.2-sol': { currency: 'USD', uncachedInputPerMillion: 0 },
@@ -68,8 +76,8 @@ test('pending and missing pricing retain tokens but never fall back to the old g
   assert.deepEqual(snapshot.topSessionsByCurrency, { CNY: [], USD: [] })
 })
 
-test('tiered historical aliases keep the model currency and price by Beijing time', () => {
-  const snapshot = snapshotWith({
+test('tiered historical aliases keep the model currency and price by Beijing time', t => {
+  const snapshot = snapshotWith(t, {
     'deepseek-flash': { currency: 'CNY', peak: { uncachedInputPerMillion: 2 }, offpeak: { uncachedInputPerMillion: 1 } },
   }, [
     ['peak', 'deepseek-v4-flash'],
@@ -81,8 +89,8 @@ test('tiered historical aliases keep the model currency and price by Beijing tim
   assert.equal(snapshot.totals.requestCount, 4)
 })
 
-test('USD pricing applies the correct rate to each of the four token buckets', () => {
-  const { totals } = snapshotWith({
+test('USD pricing applies the correct rate to each of the four token buckets', t => {
+  const { totals } = snapshotWith(t, {
     'gpt-6.2-sol': {
       currency: 'USD', uncachedInputPerMillion: 2, cacheReadPerMillion: 0.1,
       cacheWritePerMillion: 2.5, outputPerMillion: 10,

@@ -11,7 +11,7 @@
 ## 相对上游 v0.3.15 的改动
 
 - **补计上下文压缩调用**：DSH 压缩长对话时会额外调用一次模型来生成摘要，这部分用量记录在 `compaction/summary` 事件里，上游没有统计。现在这类调用也计入请求数、Token 和费用。
-- **补全后台辅助调用与失败尝试统计**：通过 `llm/stream` 拦截并持久化标题生成（`session-title`）、时间线总结（`timeline-report`）等辅助 LLM 调用用量到 `~/.dsh/token-usage-auxiliary.jsonl`，并折叠已计费的 `assistant/attempt` 尝试记录，避免遗漏统计。
+- **后台辅助调用与失败尝试统计**：持久化标题生成、时间线报告等辅助调用的已知用量，并统计带用量的 `assistant/attempt`。已保存但没记录到 Token 的时间线报告计入请求数，并标明「用量缺失」；不补造 Token 或费用。
 - **补齐缓存写入展示**：在「Token 构成」、Tokens 趋势图 tooltip 以及「按模型统计」「消耗 TOP 5 对话」明细表中新增「缓存写入（`cacheWriteTokens`）」维度。
 - **适配 DSH 0.3.x、0.4.x 与 React 19**：浏览器端不再打包 React 18 的 JSX 运行时，改用宿主提供的 React 19。
 - **按模型设置计费币种**：每个模型单独选择 CNY 或 USD，概览、趋势和 TOP 5 按币种分开统计，不换汇、不相加（详见「配置」）。
@@ -32,7 +32,7 @@
 
 ![当前价格配置：高峰时段、模型币种、固定价格和分时峰谷计价](docs/images/current-pricing.webp)
 
-> 用量与请求数来自本地 DSH 会话。金额按已配置的单价估算，不是提供商账单。
+> 本地用量与请求数来自 DSH；本地金额按配置的单价估算。「今天／全部模型」有当日官方账单时，金额卡的 CNY 直接显示官方总额，不与本地估算相加。
 
 ## 安装
 
@@ -62,6 +62,16 @@ pnpm pack
 - **查看趋势和排名**：直接切换「Tokens 趋势」「消费金额（CNY）」「消费金额（USD）」。在「消耗 TOP 5 对话」旁选择榜单币种，只改变排名依据，不切换趋势页签；同一会话的不同币种费用可分别显示，不换算、不相加。
 
 插件还提供仪表盘页面 `/token-usage-stats`、JSON 接口 `/api/token-usage-stats` 和 DSH 服务 `ctx.tokenUsageStats`。
+
+### 核对 DeepSeek 官方日账单
+
+从 DeepSeek 用量页导出 **Harness (App-managed)** 的用量，将导出 ZIP 保存在「下载」目录并命名为 `usage_data.zip`。在仓库目录运行下方命令，`--date` 填写要核对的北京时间日期（示例为 2026 年 12 月 30 日）：
+
+```sh
+python3 tools/import-deepseek-usage.py "$HOME/Downloads/usage_data.zip" --date 2026-12-30 --output "$HOME/.dsh/token-usage-official.json"
+```
+
+选择「今天」和全部模型时，首张金额卡的 CNY 显示匹配北京时间当天的官方模型费与搜索费合计。账单只有一个模型时，该模型的金额格也直接显示合计；有多个模型时，搜索费只计入总额，不分摊。其他筛选、分时趋势和会话金额仍使用本地估算。每次导入替换上一份单日快照；新消费要重新导出、导入，日账单不能还原逐笔费用。
 
 ## 配置
 

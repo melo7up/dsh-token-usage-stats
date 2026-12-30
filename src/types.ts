@@ -5,6 +5,8 @@
  * @module @deepseek-ai/dsh-token-usage-stats/types
  */
 
+import type { OfficialUsageDay } from './official-usage.ts'
+
 /** Native currency for all the prices in a model's rule. */
 export type BillingCurrency = 'CNY' | 'USD'
 
@@ -79,8 +81,10 @@ export interface TokenUsageStatsConfig {
 
 /** Aggregate counters for one model, time bucket, or the whole snapshot. */
 export interface UsageTotals {
-  /** Number of logged request/header events in scope. */
+  /** Number of locally observed model calls in scope. */
   readonly requestCount: number
+  /** Timeline calls counted without provider-reported token usage. */
+  readonly missingTimelineUsageCount: number
   /** Provider-reported uncached input tokens. */
   readonly uncachedInputTokens: number
   /** Provider-reported cache-read input tokens. */
@@ -136,6 +140,8 @@ export interface SessionUsage {
 
 /** Immutable analytics snapshot served by {@link TokenUsageStats}. */
 export interface TokenUsageStatsSnapshot {
+  /** Imported DeepSeek daily invoice; not part of local filters, totals or rankings. */
+  readonly officialUsage?: OfficialUsageDay
   /** All-scope aggregate counters. */
   readonly totals: UsageTotals
   /** Per-provider/model aggregate counters. */
