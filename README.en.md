@@ -46,7 +46,7 @@ No npm account required—install and update directly from GitHub:
 2. Open the **Discover** tab → click **Add index source** → paste:
 
 ```text
-git+https://github.com/melo7up/dsh-token-usage-stats.git?ref=dsh-index
+https://github.com/melo7up/dsh-plugins
 ```
 
 3. Find **Token usage stats** and click **Install** (or **Update** if you already installed it from GitHub).
@@ -136,8 +136,8 @@ pnpm run release -- --dry-run            # preview without modifying or pushing
 ```
 
 Once pushed to `main`:
-- The local `release` script updates this repository's `dsh-index` branch `index.json`.
-- GitHub Actions runs typecheck, build, and tests, creates the `vX.Y.Z` tag and GitHub Release, and refreshes this repository's `dsh-index` branch.
+- The local `release` script updates the `index.json` in the dedicated catalog repo `melo7up/dsh-plugins`.
+- GitHub Actions runs typecheck, build, and tests, and creates the `vX.Y.Z` tag and GitHub Release.
 
 ## Repository
 
