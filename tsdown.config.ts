@@ -29,8 +29,8 @@ const CLIENT_EXTERNALS = new Set([
   '@deepseek-ai/dsh-client-ui-slots',
 ])
 
-/** Host half: every @deepseek-ai package and node builtin stays an import. */
-const HOST_EXTERNAL = /^(@deepseek-ai\/|node:)/
+/** Host half: DSH packages, Node builtins and the separately installed semver dependency. */
+const HOST_EXTERNAL = /^(@deepseek-ai\/|node:|semver$)/
 
 const CSS_VIRTUAL_PREFIX = '\0dsh-css:'
 const CSS_VIRTUAL_SUFFIX = '.mjs'

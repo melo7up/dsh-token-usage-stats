@@ -40,11 +40,9 @@ This version declares compatibility with DSH `^0.3.0-rc.1 || ^0.4.0-rc.1`, cover
 
 ### Option 1: Install directly from GitHub (Recommended)
 
-The repository ships pre-built `lib/` artifacts, so you can install it directly in DSH plugin manager or via CLI (remove any existing plugin of the same name first):
+The repository ships pre-built `lib/` artifacts. Open a version from [this repository's tags](https://github.com/melo7up/dsh-token-usage-stats/tags), copy its full commit SHA, append it to `github:melo7up/dsh-token-usage-stats#`, and paste the result into **Plugins → Mine → Add plugin**. A pinned commit lets DSH restore the exact previous copy if an update fails. Remove any existing plugin of the same name before changing its source.
 
-```sh
-dsh plugin --profile desktop add github:melo7up/dsh-token-usage-stats
-```
+Starting with `0.3.19`, on DSH versions with Git update support, open **Plugins → Mine → Token usage → Check GitHub updates**. It checks stable `v` plus three-part version tags from this repository only, without querying a marketplace or installing anything automatically. Choose **Confirm update** to let DSH install the pinned commit of a compatible release. DSH tries to restore the previous copy if installation fails. Push the corresponding Git tag when releasing a version; pushing only to `main` does not make it an update through this entry.
 
 ### Option 2: Build and package from source
 

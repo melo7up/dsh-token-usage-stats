@@ -21,6 +21,8 @@ import os from 'node:os'
 import path from 'node:path'
 import { renderUsageDashboard } from './dashboard.ts'
 import { parseTokenUsageStatsQuery } from './routes.ts'
+import { acceptsRunningDsh, checkGitHubUpdate } from './github-update.ts'
+import { UPDATE_CHECK_PATH } from './update-channel.ts'
 import type {
   BillingCurrency,
   CostByCurrency,
@@ -643,10 +645,31 @@ export class TokenUsageStats extends Service {
             res.end()
           },
         })
+        const removeUpdateApi = webCtx.webServer.register({
+          kind: 'exact',
+          path: UPDATE_CHECK_PATH,
+          handler: async (req, res) => {
+            if (req.method !== 'GET') {
+              res.writeHead(405, { allow: 'GET' })
+              res.end()
+              return
+            }
+            const installed = new URL(req.url ?? '/', 'http://localhost').searchParams.get('installed') ?? ''
+            try {
+              const report = await checkGitHubUpdate(installed, acceptsRunningDsh)
+              res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' })
+              res.end(JSON.stringify(report))
+            } catch {
+              res.writeHead(502, { 'cache-control': 'no-store' })
+              res.end()
+            }
+          },
+        })
         return () => {
           removePage()
           removeApi()
           removePricingApi()
+          removeUpdateApi()
         }
       }, 'token-usage-stats: dashboard routes')
     })

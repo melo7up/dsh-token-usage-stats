@@ -5,13 +5,13 @@ import { runInNewContext } from 'node:vm'
 
 const bundle = readFileSync(new URL('../lib/client.js', import.meta.url), 'utf8')
 
-function loadClient(document) {
+function loadClient(document, modules = {}) {
   let factory
   runInNewContext(bundle, {
     window: { __ModuleLoader__: { load(entry) { factory = entry.factory } } },
     document,
   })
-  return factory(() => ({}))
+  return factory(spec => modules[spec] ?? {})
 }
 
 test('client factory does not install styles before plugin activation', () => {
@@ -40,4 +40,26 @@ test('activating the client replaces stale plugin CSS and disposes its own style
   assert.match(fresh.textContent, /\.[\w]+_dialog\[role=dialog\]\{width:min\(1080px,100%\)\}/)
   dispose()
   assert.equal(installed, undefined)
+})
+
+test('the GitHub check is a detail action belonging only to the installed usage plugin', () => {
+  const client = loadClient({}, { 'react/jsx-runtime': { jsx: (component, props) => ({ component, props }) } })
+  const slots = new Map()
+  const manager = { listBundles() {}, updateBundle() {} }
+  const context = {
+    get remote() { assert.fail('optional Cordis services must not use direct property access') },
+    get(name) { return name === 'remote:pluginManager' ? manager : undefined },
+    effect() {},
+    slots: {
+      inject(name, register) { slots.set(name, register) },
+      register(options, component) { return { options, component } },
+    },
+  }
+  client.apply(context)
+  const { options, component } = slots.get('plugins.detail.actions')()
+  assert.equal(options.id, 'token-usage-stats/github-update')
+  assert.equal(component({ subject: { kind: 'item' } }), null)
+  assert.equal(component({ subject: { kind: 'bundle', pkg: { name: 'another-plugin', installed: true, version: '0.3.18' } } }), null)
+  assert.equal(component({ subject: { kind: 'bundle', pkg: { name: 'dsh-token-usage-stats', installed: false, version: '0.3.18' } } }), null)
+  assert.equal(component({ subject: { kind: 'bundle', pkg: { name: 'dsh-token-usage-stats', installed: true, version: '0.3.18' } } }).props.manager, manager)
 })

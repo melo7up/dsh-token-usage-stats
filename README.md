@@ -40,11 +40,9 @@
 
 ### 方式一：直接从 GitHub 在线安装（推荐）
 
-仓库已包含预构建的 `lib/` 产物，可直接在 DSH 插件管理页添加，或通过 CLI 安装（如果已安装同名旧版，先移除）：
+仓库已包含预构建的 `lib/` 产物。从[本仓库的版本标签](https://github.com/melo7up/dsh-token-usage-stats/tags)打开要安装的版本，复制该版本的完整提交 SHA，附在 `github:melo7up/dsh-token-usage-stats#` 后，再粘贴到 DSH 的「插件 → 我的 → 添加插件」。固定提交才能在更新失败时恢复原来的代码。若本机已有同名插件，需要先移除。
 
-```sh
-dsh plugin --profile desktop add github:melo7up/dsh-token-usage-stats
-```
+从 `0.3.19` 起，在支持 Git 更新的 DSH 中可打开「插件 → 我的 → Token 用量统计」，点「检查 GitHub 更新」。它只查询此仓库的稳定版本标签（`v` 加三段版本号），不会自动安装，也不会去精选市场查同名包。发现兼容的新版本后，点「确认更新」才会由 DSH 安装该固定提交；安装失败时 DSH 会尝试恢复旧版。每次发版需推送对应的 Git 标签，仅将改动推到 `main` 不会触发此入口的更新。
 
 ### 方式二：从源码构建并本地打包
 
